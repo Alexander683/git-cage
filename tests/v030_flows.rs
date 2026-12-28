@@ -526,6 +526,66 @@ args = ["-c", 'printf "%s:%s" "{prompt}" "$CAGE_RACE_AGENT" > info.txt']
 }
 
 #[test]
+fn resume_hint_handles_leading_dash_task_ids() -> Result<()> {
+    let repo = temp_repo()?;
+    let ctx = git::discover(&repo.0)?;
+
+    let first = repo.output(&[
+        "run",
+        "--name=-hint",
+        "--wait",
+        "--no-sandbox",
+        "--",
+        "git",
+        "status",
+        "--short",
+    ])?;
+    ensure!(first.status.success(), "{first:?}");
+
+    let dup = repo.output(&[
+        "run",
+        "--name=-hint",
+        "--wait",
+        "--no-sandbox",
+        "--",
+        "git",
+        "status",
+        "--short",
+    ])?;
+    assert!(!dup.status.success(), "{dup:?}");
+    let dup_err = String::from_utf8(dup.stderr)?;
+    assert!(
+        dup_err.contains("already exists") && dup_err.contains("cage run --resume=-hint ..."),
+        "{dup_err}"
+    );
+
+    let missing_agent = repo.output(&["run", "--resume=-hint", "--wait", "--no-sandbox"])?;
+    assert!(!missing_agent.status.success(), "{missing_agent:?}");
+    let missing_err = String::from_utf8(missing_agent.stderr)?;
+    assert!(
+        missing_err.contains("cage run --resume=-hint --agent <name>")
+            && missing_err.contains("cage run --resume=-hint -- <cmd...>"),
+        "{missing_err}"
+    );
+
+    let resumed = repo.output(&[
+        "run",
+        "--resume=-hint",
+        "--wait",
+        "--no-sandbox",
+        "--",
+        "git",
+        "status",
+        "--short",
+    ])?;
+    ensure!(resumed.status.success(), "{resumed:?}");
+    let records = worktree::list_metadata(&ctx)?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, "-hint");
+    Ok(())
+}
+
+#[test]
 fn resume_selects_build_or_resume_and_inherits_or_overrides_verify() -> Result<()> {
     let repo = temp_repo()?;
     let config = if cfg!(windows) {

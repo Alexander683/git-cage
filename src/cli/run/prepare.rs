@@ -20,6 +20,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(super) fn resume_arg(id: &str) -> String {
+    if id.starts_with('-') {
+        format!("--resume={id}")
+    } else {
+        format!("-r {id}")
+    }
+}
+
 pub(super) fn allocate_task_ids(
     existing: &mut BTreeSet<String>,
     name: Option<&str>,
@@ -29,7 +37,8 @@ pub(super) fn allocate_task_ids(
         if let Some(raw) = name {
             let id = worktree::sanitize_id(raw);
             if existing.contains(&id) {
-                bail!("Task '{id}' already exists. Use cage run -r {id} ... to resume it.");
+                let resume = resume_arg(&id);
+                bail!("Task '{id}' already exists. Use cage run {resume} ... to resume it.");
             }
             existing.insert(id.clone());
             return Ok(vec![id]);
@@ -269,6 +278,14 @@ mod tests {
         assert_eq!(ids[1], "foo-other");
         let error = allocate_task_ids(&mut existing, Some("foo"), &[]).unwrap_err();
         assert!(error.to_string().contains("cage run -r foo"));
+        existing.insert("-hint".to_owned());
+        let dash_error = allocate_task_ids(&mut existing, Some("-hint"), &[]).unwrap_err();
+        assert!(
+            dash_error
+                .to_string()
+                .contains("cage run --resume=-hint ..."),
+            "{dash_error}"
+        );
         Ok(())
     }
 }
