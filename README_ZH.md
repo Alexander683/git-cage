@@ -246,6 +246,8 @@ timeout_secs = 300
 
 ## 参与贡献与许可证
 
-欢迎提交 Issue 和 Pull Request！工程规范和提交前检查详见 [AGENTS.md](AGENTS.md)，版本变更见[更新日志](CHANGELOG.md)。
+欢迎反馈问题、改进文档或提交 Pull Request！构建和测试 Cage 无需安装 AI 助手，也不需要 API Key。
 
-本项目基于 [MIT 许可证](LICENSE) 开源。
+**[贡献指南](docs/zh/contributing.md) · [适合新手的任务](https://github.com/xiaopaLLL/git-cage/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) · [需要帮助的任务](https://github.com/xiaopaLLL/git-cage/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22)**
+
+本项目基于 [MIT 许可证](LICENSE) 开源。版本变更见[更新日志](CHANGELOG.md)。

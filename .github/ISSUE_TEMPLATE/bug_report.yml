@@ -1,0 +1,94 @@
+name: Bug report
+description: Report unexpected behavior in the CLI, dashboard, worktrees or sandbox.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Remove API keys, tokens, private paths and prompts.
+        Share only short excerpts and leave out full logs and agent conversations.
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      placeholder: I opened the dashboard and couldn't see the latest output from my task.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: |
+        Include the commands or keys you used. If possible, try a local command
+        after `--` so others can reproduce the problem without an agent.
+      placeholder: |
+        1. In a Git repository with a commit, run cage run --wait -- git status --short
+        2. Open cage ui and ...
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: What did you expect to see?
+
+  - type: input
+    id: cage-version
+    attributes:
+      label: Cage version
+      description: Run `cage --version` or give the commit if you built from source.
+      placeholder: cage 0.3.2
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      description: Where did you run Cage?
+      options:
+        - Linux
+        - macOS
+        - Windows
+        - Windows (WSL)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: git-version
+    attributes:
+      label: Git version
+      description: Run `git --version`.
+      placeholder: git version 2.45.1
+
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal and shell
+      description: For dashboard issues, include the window size in columns and rows.
+      placeholder: Windows Terminal, PowerShell 7, 100 × 30
+
+  - type: input
+    id: sandbox
+    attributes:
+      label: Sandbox and platform details
+      description: For platform or sandbox issues, share only the OS/Arch and Host Sandbox Tier lines from `cage doctor`.
+      placeholder: linux/x86_64, OS Filesystem
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant configuration
+      description: Include only the relevant settings from `.cage.toml`. Remove private values.
+      render: toml
+      placeholder: |
+        [verify]
+        command = "git diff --check"
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Error output or logs
+      description: A few redacted lines around the error are enough.
+      render: text

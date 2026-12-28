@@ -246,6 +246,8 @@ Each task has its own `git worktree` and detached `__worker` process. The dashbo
 
 ## Contributing & License
 
-Issues and pull requests are welcome. See [AGENTS.md](AGENTS.md) for development guidelines and required checks, and the [changelog](CHANGELOG.md) for release history.
+Bug reports, documentation improvements and pull requests are welcome. You can build and test Cage without an agent CLI or API key.
 
-Released under the [MIT License](LICENSE).
+**[Contributing guide](CONTRIBUTING.md) · [Good first issues](https://github.com/xiaopaLLL/git-cage/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) · [Help wanted](https://github.com/xiaopaLLL/git-cage/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22)**
+
+Released under the [MIT License](LICENSE). See the [changelog](CHANGELOG.md) for release history.

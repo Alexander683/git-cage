@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest a change to a command, the dashboard or a worktree workflow.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Describe the task you want to accomplish. No implementation plan is needed.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and where do you get stuck?
+      placeholder: I run several tasks overnight and have to look through the entire list to find failed checks.
+    validations:
+      required: true
+
+  - type: textarea
+    id: desired
+    attributes:
+      label: Desired behavior
+      placeholder: I'd like to see just the tasks whose verification failed.
+    validations:
+      required: true
+
+  - type: textarea
+    id: example
+    attributes:
+      label: Example command or workflow
+      placeholder: In cage ui, I could filter the task list and open a failed check with v.
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Current workaround
+      placeholder: How do you handle this today?
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Include related issues or a redacted screenshot if helpful.

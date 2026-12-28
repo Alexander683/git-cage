@@ -1,0 +1,82 @@
+name: Agent adapter request
+description: Request built-in support for a coding agent CLI.
+title: "[Adapter]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The CLI name and a public link are enough to get started.
+        Cage runs agents with a prompt and no keyboard input. You can also try a
+        [custom adapter](https://github.com/xiaopaLLL/git-cage/blob/main/docs/en/adapters.md#custom-adapter-template).
+        Use made-up examples and leave out credentials, private prompts and session IDs.
+
+  - type: input
+    id: agent
+    attributes:
+      label: Agent or CLI name
+      placeholder: Name of the tool or executable
+    validations:
+      required: true
+
+  - type: input
+    id: website
+    attributes:
+      label: Official website or repository
+      placeholder: Link to the project or its CLI documentation
+    validations:
+      required: true
+
+  - type: input
+    id: install
+    attributes:
+      label: Installation method
+      placeholder: Package name, install command or setup guide
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Example non-interactive command
+      description: If known, show how to run a task without waiting for input or confirmation.
+      placeholder: my-agent run --prompt "Summarize the README"
+      render: shell
+
+  - type: dropdown
+    id: prompt
+    attributes:
+      label: How does the CLI accept a prompt?
+      multiple: true
+      options:
+        - Positional argument
+        - Command-line flag
+        - Standard input
+        - File
+        - Other
+
+  - type: dropdown
+    id: resume
+    attributes:
+      label: Can the CLI resume a session?
+      options:
+        - Resume the last session
+        - Resume by session ID
+        - Both
+        - No resume support
+        - Not sure
+
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Supported platforms
+      description: Select any platforms you know the CLI supports.
+      options:
+        - label: Linux
+        - label: macOS
+        - label: Windows
+        - label: Windows (WSL)
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      placeholder: If you tried a custom adapter, what worked and what was missing?
