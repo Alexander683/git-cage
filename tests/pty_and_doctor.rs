@@ -22,7 +22,7 @@ impl Drop for TempRepo {
 }
 
 impl TempRepo {
-    fn new() -> Result<Self> {
+    fn new_empty() -> Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
             "cage pty {} {}",
@@ -33,6 +33,11 @@ impl TempRepo {
         let repo = Self(root);
         run_git(&repo.0, &["init", "-q"])?;
         run_git(&repo.0, &["config", "core.autocrlf", "false"])?;
+        Ok(repo)
+    }
+
+    fn new() -> Result<Self> {
+        let repo = Self::new_empty()?;
         run_git(
             &repo.0,
             &[
@@ -125,6 +130,65 @@ fn doctor_inside_and_outside_repo() -> Result<()> {
     assert!(!outside
         .lines()
         .any(|line| line.trim_start().starts_with("local ")));
+    Ok(())
+}
+
+#[test]
+fn doctor_explains_missing_initial_commit_before_smoke_test() -> Result<()> {
+    let repo = TempRepo::new_empty()?;
+    let smoke = "cage run --name smoke --wait -- git status --short --branch";
+    let first_commit_hint = "Create an initial commit first";
+
+    let before = repo.cage(&["doctor"])?;
+    for label in [
+        "OS/Arch",
+        "Host Sandbox Tier",
+        "Agent CLIs",
+        "Desktop Editors",
+        "Next Steps",
+        first_commit_hint,
+        smoke,
+    ] {
+        assert!(before.contains(label), "{before}");
+    }
+    assert!(
+        before.find(first_commit_hint) < before.find(smoke),
+        "expected first-commit guidance before smoke test:\n{before}"
+    );
+    assert!(!repo.0.join(".cage").exists());
+    assert!(run_git(&repo.0, &["rev-parse", "--verify", "HEAD^{commit}"]).is_err());
+
+    run_git(
+        &repo.0,
+        &[
+            "-c",
+            "user.name=Cage Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--no-gpg-sign",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ],
+    )?;
+    let after = repo.cage(&["doctor"])?;
+    assert!(!after.contains(first_commit_hint), "{after}");
+    assert!(after.contains(smoke), "{after}");
+
+    run_git(&repo.0, &["checkout", "-q", "--detach", "HEAD"])?;
+    let detached = repo.cage(&["doctor"])?;
+    assert!(!detached.contains(first_commit_hint), "{detached}");
+    assert!(detached.contains(smoke), "{detached}");
+
+    // Unrelated Git error (broken detached HEAD) must not be reported as an unborn repo.
+    fs::write(
+        repo.0.join(".git/HEAD"),
+        "0000000000000000000000000000000000000000\n",
+    )?;
+    let broken = repo.cage(&["doctor"])?;
+    assert!(!broken.contains(first_commit_hint), "{broken}");
+    assert!(broken.contains(smoke), "{broken}");
     Ok(())
 }
 
