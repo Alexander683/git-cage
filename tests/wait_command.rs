@@ -191,6 +191,37 @@ fn wait_timeout_emits_json_and_exits_nonzero() -> Result<()> {
 }
 
 #[test]
+fn wait_all_json_with_no_tasks_exits_nonzero_and_emits_summary() -> Result<()> {
+    let repo = TempRepo::new()?;
+
+    for (require_all, args) in [
+        (false, vec!["wait", "--all", "--json"]),
+        (true, vec!["wait", "--all", "--require-all", "--json"]),
+    ] {
+        let output = cage(&repo).args(&args).output()?;
+        assert!(!output.status.success(), "{output:?}");
+
+        let value = wait_json(&output)?;
+        assert_eq!(value["schema_version"], 1);
+        assert_eq!(value["require_all"], require_all);
+        assert_eq!(value["total"], 0);
+        assert_eq!(value["succeeded"], 0);
+        assert_eq!(value["failed"], 0);
+        assert_eq!(value["success"], false);
+        assert_eq!(value["timed_out"], false);
+        assert_eq!(value["tasks"].as_array().context("tasks array")?.len(), 0);
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.to_ascii_lowercase().contains("no tasks"),
+            "expected no-tasks message on stderr, got: {stderr}"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
 fn wait_unknown_task_errors() -> Result<()> {
     let repo = TempRepo::new()?;
     let output = cage(&repo).args(["wait", "missing"]).output()?;
