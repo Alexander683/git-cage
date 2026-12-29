@@ -517,8 +517,9 @@ fn dispatch_resume_with_shutdown(
         .map(String::as_str)
         .or_else(|| record.agent.as_deref().filter(|name| *name != "generic"));
     if agent_arg.is_none() && request.passthrough.is_empty() {
+        let resume = prepare::resume_arg(&id);
         bail!(
-            "Task '{id}' has no resumable agent. Use cage run -r {id} --agent <name> or cage run -r {id} -- <cmd...>"
+            "Task '{id}' has no resumable agent. Use cage run {resume} --agent <name> or cage run {resume} -- <cmd...>"
         );
     }
     let has_run = record.has_run || record.last_exit_code.is_some() || record.killed;
