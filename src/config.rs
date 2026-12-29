@@ -318,4 +318,48 @@ program = "echo"
             .contains(".cage.toml"));
         Ok(())
     }
+
+    #[test]
+    fn load_reports_malformed_toml_and_missing_adapter_program() -> Result<()> {
+        let repo = TempRepo::new()?;
+        let path = repo.0.join(".cage.toml");
+
+        fs::write(&path, "[adapters.local\nprogram = \"echo\"\n")?;
+        let syntax_err = CageConfig::load(&repo.0).unwrap_err();
+        assert!(
+            syntax_err.to_string().contains(".cage.toml"),
+            "{syntax_err}"
+        );
+        let syntax_cause = syntax_err
+            .source()
+            .expect("malformed TOML error should retain its cause");
+        assert!(syntax_cause.is::<toml::de::Error>(), "{syntax_cause}");
+        assert!(!syntax_cause.to_string().is_empty());
+
+        fs::write(&path, "[adapters.local]\nargs = [\"--check\"]\n")?;
+        let missing_err = CageConfig::load(&repo.0).unwrap_err();
+        assert!(
+            missing_err.to_string().contains(".cage.toml"),
+            "{missing_err}"
+        );
+        let missing_cause = missing_err
+            .source()
+            .expect("missing adapter field error should retain its cause");
+        assert!(missing_cause.is::<toml::de::Error>(), "{missing_cause}");
+        assert!(
+            missing_cause.to_string().contains("program"),
+            "{missing_cause}"
+        );
+
+        fs::write(&path, "[adapters.local]\nprogram = \"echo\"\n")?;
+        let loaded = CageConfig::load(&repo.0)?;
+        let adapter = &loaded.adapters["local"];
+        assert_eq!(adapter.program, "echo");
+        assert!(adapter.args.is_empty());
+        assert!(adapter.resume_args.is_empty());
+        assert!(adapter.prompt_flag.is_none());
+        assert!(adapter.auto_approve_args.is_empty());
+        assert!(adapter.rw_config_dirs.is_empty());
+        Ok(())
+    }
 }
