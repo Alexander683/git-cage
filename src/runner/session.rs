@@ -192,9 +192,10 @@ fn same_directory(cwd: &Path, value: &str) -> bool {
 #[cfg(windows)]
 fn same_directory(cwd: &Path, value: &str) -> bool {
     fn normalize(path: &str) -> String {
-        path.strip_prefix(r"\\?\")
-            .unwrap_or(path)
-            .replace('/', r"\")
+        // Verbatim UNC paths use a different prefix from local drive paths.
+        crate::git::strip_verbatim_prefix(PathBuf::from(path.replace('/', r"\")))
+            .to_string_lossy()
+            .into_owned()
     }
     cwd.to_str()
         .is_some_and(|path| normalize(path).eq_ignore_ascii_case(&normalize(value)))
@@ -238,6 +239,17 @@ mod tests {
         sink.flush()?;
         assert_eq!(rx.context("missing receiver")?.try_recv()?, ID);
         assert_eq!(fs::read(path)?, [raw.as_bytes(), &[0xff, 0, 0x1b]].concat());
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn codex_matches_verbatim_and_normal_unc_workdirs_without_opening_them() -> Result<()> {
+        let _repo = TempRepo::new()?;
+        let cwd = Path::new(r"\\test-host\share\worktree");
+        assert!(same_directory(cwd, r"\\?\UNC\test-host\share\worktree"));
+        assert!(!same_directory(cwd, r"\\?\UNC\other-host\share\worktree"));
+        assert!(same_directory(Path::new(r"\\?\C:\worktree"), "c:/worktree"));
         Ok(())
     }
 

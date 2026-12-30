@@ -461,6 +461,7 @@ fn run_job(
             let stopped = guard.terminate();
             let killed = worker.kill();
             let waited = worker.wait_timeout(Duration::from_secs(1));
+            record_capture()?;
             stopped.context("Stopping task process tree")?;
             if waited?.is_none() && worker.try_exit_code().is_none() {
                 killed.context("Stopping PTY child")?;
@@ -468,7 +469,10 @@ fn run_job(
             }
             return Ok(());
         }
-        let exited = worker.wait_timeout(WORKER_POLL)?;
+        let exited = worker.wait_timeout(WORKER_POLL);
+        // A final PTY read can deliver the ID even if the log sink then fails.
+        record_capture()?;
+        let exited = exited?;
         if worker.try_exit_code().is_some() {
             // Stop any grandchild holding ConPTY open before waiting for reader drain.
             let _ = guard.terminate();
@@ -478,9 +482,6 @@ fn run_job(
         }
     };
     guard.terminate()?;
-    // wait_timeout also waits for PTY drain. Fast commands can deliver their
-    // complete header during the final wait.
-    record_capture()?;
     if cancelled() {
         return Ok(());
     }

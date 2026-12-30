@@ -127,9 +127,13 @@ pub(crate) fn valid_id(agent: &str, id: &str) -> bool {
     }
 }
 
-fn host_session<'a>(agent: &str, args: &'a [String]) -> Result<Option<&'a str>> {
+fn host_session<'a>(
+    agent: &str,
+    args: &'a [String],
+    positional: &[String],
+) -> Result<Option<&'a str>> {
     let reserved: &[&str] = match agent {
-        "codex" => &["--last", "resume", "--ephemeral"],
+        "codex" => &["--last", "resume", "fork", "--ephemeral"],
         "claude" => &[
             "--session-id",
             "--resume",
@@ -137,9 +141,16 @@ fn host_session<'a>(agent: &str, args: &'a [String]) -> Result<Option<&'a str>> 
             "--continue",
             "-c",
             "--fork-session",
+            "--from-pr",
+            "--teleport",
             "--no-session-persistence",
         ],
-        "gemini" => &["--session-id"],
+        "gemini" => &[
+            "--session-id",
+            "--session-file",
+            "--sessionId",
+            "--sessionFile",
+        ],
         "opencode" => &["--continue", "-c", "--fork"],
         "aider" => &["--restore-chat-history"],
         _ => &[],
@@ -169,6 +180,14 @@ fn host_session<'a>(agent: &str, args: &'a [String]) -> Result<Option<&'a str>> 
         "opencode" => &["--session", "-s"],
         _ => return Ok(None),
     };
+    // Never confirm a positional token as an explicit session selector.
+    for arg in positional {
+        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        ensure!(
+            !flags.contains(&name),
+            "Put {name} before the {agent} option terminator --"
+        );
+    }
     let explicit = option(args, flags)?;
     if let Some(id) = explicit {
         ensure!(valid_id(agent, id), "Invalid {agent} session ID");
@@ -189,11 +208,13 @@ pub(crate) fn prepare(
     if agent == "generic" {
         return Ok((build()?, SessionPlan::Independent));
     }
+    let (options, positional) =
+        args.split_at(args.iter().position(|a| a == "--").unwrap_or(args.len()));
     // A custom adapter may shadow a built-in name. Its argument grammar is opaque.
     let explicit = if custom {
         None
     } else {
-        host_session(agent, args)?
+        host_session(agent, options, positional)?
     };
     if mode == RunMode::Independent {
         ensure!(
@@ -224,6 +245,22 @@ pub(crate) fn prepare(
         };
         return Ok((spec, SessionPlan::Continue));
     }
+    if !custom && agent == "codex" && mode == RunMode::Resume(None) {
+        ensure!(
+            !options.iter().any(|arg| arg == "--all"),
+            "Remove --all to keep Codex --last scoped to this task's worktree"
+        );
+    }
+    // Help/version can exit successfully without creating the requested
+    // session. Never pin a generated UUID on the strength of that exit code.
+    if !custom && (mode == RunMode::Start || explicit.is_some()) {
+        if let Some(flag) = options.iter().find(|arg| {
+            matches!(arg.as_str(), "--help" | "-h" | "--version")
+                || matches!((agent, arg.as_str()), ("claude", "-v") | ("codex", "-V"))
+        }) {
+            bail!("'{agent} {flag}' does not establish a session. Run it directly or with 'cage run <id> -- {agent} {flag}'.");
+        }
+    }
     if let Some(id) = explicit {
         return Ok((build()?, SessionPlan::Confirm(id.into())));
     }
@@ -238,6 +275,10 @@ pub(crate) fn prepare(
     } else {
         adapter.resume_command(prompt, auto_approve, args)?
     };
-    let observe = if custom { None } else { capture(agent, args)? };
+    let observe = if custom {
+        None
+    } else {
+        capture(agent, options)?
+    };
     Ok((spec, SessionPlan::Observe(observe)))
 }

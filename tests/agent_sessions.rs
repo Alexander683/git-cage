@@ -188,6 +188,109 @@ fn codex_binding_survives_independent_runs_failures_and_stop_without_logs() -> R
 }
 
 #[test]
+fn host_arguments_cannot_override_independent_or_scoped_session_selection() -> Result<()> {
+    let f = Fixture::new(false)?;
+    f.run("primary", &["-c", "-a", "codex", "-p", "start"])?;
+    let before = f.record("primary")?;
+    for (agent, selector) in [
+        ("codex", &["fork", ID][..]),
+        ("gemini", &["--session-file", "other.json"]),
+        ("claude", &["--from-pr=123"]),
+    ] {
+        let mut args = vec![
+            "run",
+            "primary",
+            "--one-shot",
+            "--wait",
+            "-a",
+            agent,
+            "-p",
+            "inspect",
+            "--",
+        ];
+        args.extend_from_slice(selector);
+        assert!(f.invoke(&args, false)?.contains("Cage manages"));
+    }
+    assert_eq!(f.record("primary")?, before);
+
+    f.run("fallback", &["-c", "-a", "codex", "-p", "silent"])?;
+    let error = f.invoke(
+        &[
+            "run", "fallback", "-a", "codex", "-p", "go", "--wait", "--", "--all",
+        ],
+        false,
+    )?;
+    assert!(error.contains("--all"), "{error}");
+    assert_eq!(
+        f.record("fallback")?.primary_session(),
+        &PrimarySession::Host
+    );
+
+    // The second delimiter ends host options. A positional string must never
+    // be recorded as the identity of a resumed conversation.
+    let error = f.invoke(
+        &[
+            "run",
+            "-c",
+            "hidden",
+            "-a",
+            "dsh",
+            "-p",
+            "go",
+            "--wait",
+            "--",
+            "--",
+            "--session-id",
+            "other",
+        ],
+        false,
+    )?;
+    assert!(error.contains("--session-id"), "{error}");
+    assert!(worktree::load_metadata(&f.ctx, "hidden")?.is_none());
+
+    f.repo.cage(&["create", "info"])?;
+    for flag in ["--version", "--help", "-v"] {
+        let error = f.invoke(
+            &[
+                "run", "info", "-a", "claude", "-p", "go", "--wait", "--", flag,
+            ],
+            false,
+        )?;
+        assert!(error.contains(&format!("claude {flag}")), "{error}");
+        assert!(f.record("info")?.primary_agent().is_none());
+    }
+    let args = f.run(
+        "info",
+        &["--one-shot", "-a", "claude", "-p", "go", "--", "--help"],
+    )?;
+    assert!(args.iter().any(|arg| arg == "--help"));
+    assert!(f.record("info")?.primary_agent().is_none());
+    Ok(())
+}
+
+#[test]
+fn codex_command_names_and_flags_remain_literal_prompts() -> Result<()> {
+    let f = Fixture::new(false)?;
+    let args = f.run("literal", &["-c", "-a", "codex", "-p", "fork"])?;
+    assert!(args.ends_with(&["--".into(), "fork".into()]), "{args:?}");
+    for prompt in ["resume", "review", "--last", "-m"] {
+        let option = format!("--prompt={prompt}");
+        let review = f.run("literal", &["--one-shot", &option])?;
+        assert!(
+            review.ends_with(&["--".into(), prompt.into()]),
+            "{review:?}"
+        );
+    }
+    let followup = f.run("literal", &["--prompt=--last"])?;
+    assert_eq!(followup[..3], ["exec", "resume", ID]);
+    assert!(
+        followup.ends_with(&["--".into(), "--last".into()]),
+        "{followup:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn claude_confirms_uuid_on_success_and_legacy_and_unbound_tasks_stay_distinct() -> Result<()> {
     let f = Fixture::new(true)?;
     f.repo.cage(&["create", "foo"])?;

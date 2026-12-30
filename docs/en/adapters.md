@@ -35,6 +35,8 @@ The host must emit a recognized event at startup. A warning before that event, a
 
 Put `-a` and Cage options before `--`. The flags after it select host output, which stays in its native format in the log. Cage's own `--json` controls launch or result summaries and does not request host events.
 
+Cage rejects host options that override the selected session, including Codex `fork` and Gemini `--session-file`. Codex fallback via `--last` stays scoped to the worktree, so `--all` is unavailable in that mode. To inspect a host without binding a session, use a generic command such as `cage run foo -- claude --version`.
+
 If the task lacks a bound ID and you know an existing host session, you can supply `-a dsh -- --session-id <id>`, `-a gemini -- --resume <uuid>` or `-a opencode -- --session <id>` with the prompt. A successful agent exit confirms that ID. You cannot replace a bound ID or pass session selectors to `--one-shot` for these hosts.
 
 DSH uses `--session-id` to reopen a session. After a native text run with no ID captured, DSH needs this explicit CLI step before dashboard follow-ups work. If an exact resume fails, Cage reports the failure without retrying the host's latest conversation.
