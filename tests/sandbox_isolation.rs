@@ -45,7 +45,7 @@ impl TempRepo {
                 "CAGE_TEST_ALLOWED",
                 self.0.join("allowed_when_disabled.txt"),
             )
-            .args(["run", "--wait", "--name", id]);
+            .args(["run", "--wait", "-c", id]);
         if disabled {
             cage.arg("--no-sandbox");
         }
@@ -331,7 +331,7 @@ mod unix {
                 .args([
                     "run",
                     "--wait",
-                    "--name",
+                    "-c",
                     name,
                     "--verify",
                     r#"touch "$CAGE_TEST_ESCAPE""#,
@@ -374,7 +374,7 @@ mod unix {
         fs::write(clean_tmp.join("leftover"), "data")?;
         let cleaned = Command::new(CAGE)
             .current_dir(&repo.0)
-            .args(["clean", "--id", "toclean", "--force"])
+            .args(["clean", "toclean", "--force"])
             .output()?;
         ensure!(cleaned.status.success(), "{cleaned:?}");
         assert!(!clean_tree.exists() && !clean_tmp.exists());
@@ -409,6 +409,7 @@ auto_approve_args = ["--yes"]
             let mut command = Command::new(CAGE);
             command.current_dir(&repo.0).args([
                 "run",
+                "-c",
                 "--wait",
                 "--no-sandbox",
                 "--prompt",
@@ -500,7 +501,7 @@ auto_approve_args = ["--yes"]
             .current_dir(&repo.0)
             .args([
                 "run",
-                "--name",
+                "-c",
                 "tree",
                 "--",
                 "sh",

@@ -70,7 +70,7 @@ fn shell<'a>(unix: &'a str, windows: &'a str) -> (&'static str, Vec<&'a str>) {
 
 fn run_detached(repo: &TempRepo, id: &str, program: &str, args: &[&str]) -> Result<()> {
     let output = cage(repo)
-        .args(["run", "--name", id, "--", program])
+        .args(["run", "-c", id, "--", program])
         .args(args)
         .output()?;
     ensure!(output.status.success(), "run {id} failed: {output:?}");
@@ -150,9 +150,9 @@ fn wait_all_with_require_all_vs_default_race() -> Result<()> {
 }
 
 #[test]
-fn wait_unrun_spawn_task_fails_without_hanging() -> Result<()> {
+fn wait_unrun_created_task_fails_without_hanging() -> Result<()> {
     let repo = TempRepo::new()?;
-    let spawned = cage(&repo).args(["spawn", "idle"]).output()?;
+    let spawned = cage(&repo).args(["create", "idle"]).output()?;
     ensure!(spawned.status.success(), "{spawned:?}");
 
     let start = Instant::now();

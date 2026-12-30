@@ -70,7 +70,7 @@ fn show_reports_real_fields_and_hides_verify_command() -> Result<()> {
     let secret = "echo verify-ok-TOKEN12345";
     let run = cage(&repo)
         .args([
-            "run", "--wait", "--name", "demo", "--verify", secret, "--", shell, flag, cmd_str,
+            "run", "--wait", "-c", "demo", "--verify", secret, "--", shell, flag, cmd_str,
         ])
         .output()?;
     ensure!(run.status.success(), "{run:?}");
@@ -110,7 +110,7 @@ fn show_reports_real_fields_and_hides_verify_command() -> Result<()> {
 #[test]
 fn show_marks_legacy_metadata_sandbox_and_stale_honestly() -> Result<()> {
     let repo = TempRepo::new()?;
-    let spawned = cage(&repo).args(["spawn", "legacy"]).output()?;
+    let spawned = cage(&repo).args(["create", "legacy"]).output()?;
     ensure!(spawned.status.success(), "{spawned:?}");
     let meta_path = repo.0.join(".cage").join("meta").join("legacy.json");
     let mut meta: Value = serde_json::from_slice(&fs::read(&meta_path)?)?;

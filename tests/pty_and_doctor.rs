@@ -67,7 +67,7 @@ impl TempRepo {
 #[test]
 fn doctor_inside_and_outside_repo() -> Result<()> {
     let repo = TempRepo::new()?;
-    let smoke = "cage run --name smoke --wait -- git status --short --branch";
+    let smoke = "cage run -c smoke --wait -- git status --short --branch";
     let unsafe_hint = "sandbox.allow_unsafe_auto_approve = true";
     let needs_unsafe =
         git_cage::sandbox::detect_host_tier() != git_cage::sandbox::SandboxTier::OsFilesystem;
@@ -135,7 +135,7 @@ fn headless_port_and_cleanup() -> Result<()> {
         r#"printf "CAGE_PORT=%s\n" "$CAGE_PORT""#,
         "echo CAGE_PORT=%CAGE_PORT%",
     );
-    let mut args = vec!["run", "--wait", "--name", "smoke", "--", program];
+    let mut args = vec!["run", "--wait", "-c", "smoke", "--", program];
     args.extend(shell_args);
     let output = repo.cage(&args)?;
     let (_, rest) = output.split_once("CAGE_PORT=").context("Missing port")?;
@@ -150,7 +150,7 @@ fn headless_port_and_cleanup() -> Result<()> {
     assert_eq!(task.port, port);
     assert_eq!(task.agent.as_deref(), Some("generic"));
     assert!(run_git(&task.path, &["status", "--porcelain"])?.is_empty());
-    repo.cage(&["clean", "--force"])?;
+    repo.cage(&["clean", "--all", "--force"])?;
     assert!(!task.path.exists());
     assert!(list_metadata(&ctx)?.is_empty());
     assert_eq!(list_worktrees(&ctx)?.len(), 1);
@@ -165,7 +165,7 @@ fn headless_streams_every_line_once() -> Result<()> {
         r#"i=1; while [ "$i" -le 120 ]; do printf 'LINE-%03d\n' "$i"; i=$((i+1)); done"#,
         "for /L %i in (1,1,120) do @(set n=00%i& echo LINE-!n:~-3!)",
     );
-    let mut args = vec!["run", "--wait", "--name", "lines", "--", program];
+    let mut args = vec!["run", "--wait", "-c", "lines", "--", program];
     args.extend(shell_args);
     let output = repo.cage(&args)?;
     for i in 1..=120 {
@@ -181,6 +181,7 @@ fn headless_preserves_escape_sequences_and_finishes_partial_lines() -> Result<()
     let repo = TempRepo::new()?;
     let output = repo.cage(&[
         "run",
+        "-c",
         "--wait",
         "--",
         "sh",

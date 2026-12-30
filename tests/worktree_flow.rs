@@ -186,7 +186,8 @@ fn cli_lifecycle() -> Result<()> {
         .contains("Initialized"));
     assert!(repo.0.join(".cage.toml").is_file());
     assert_eq!(fs::read(ignore)?, b"fixture\n");
-    let output = repo.cage(&["spawn", "Alpha", "--base", "HEAD"])?;
+    assert!(repo.cage(&["create", "Alpha"]).is_err());
+    let output = repo.cage(&["create", "alpha", "--base", "HEAD"])?;
     let meta = load_metadata(&ctx, "alpha")?.unwrap();
     assert_eq!(meta.path, ctx.worktrees_dir.join("alpha"));
     assert_eq!(meta.branch, "cage/alpha/work");
@@ -203,19 +204,17 @@ fn cli_lifecycle() -> Result<()> {
     ] {
         assert!(output.contains(field), "{output}");
     }
-    repo.cage(&["spawn", "beta"])?;
+    repo.cage(&["create", "beta"])?;
     assert_eq!(list_metadata(&ctx)?.len(), 2);
-    assert!(repo
-        .cage(&["clean", "--id", "alpha"])?
-        .contains("Cleaned alpha"));
+    assert!(repo.cage(&["clean", "alpha"])?.contains("Cleaned alpha"));
     assert!(load_metadata(&ctx, "alpha")?.is_none());
     assert!(ctx.worktrees_dir.join("beta").is_dir());
-    assert!(repo.cage(&["clean", "--force"])?.contains("beta"));
+    assert!(repo.cage(&["clean", "--all", "--force"])?.contains("beta"));
     assert_clean(&ctx)
 }
 
 #[test]
-fn failed_spawn_rolls_back() -> Result<()> {
+fn failed_create_rolls_back() -> Result<()> {
     let repo = TempRepo::new()?;
     let ctx = discover(&repo.0)?;
     fs::write(
@@ -224,10 +223,10 @@ fn failed_spawn_rolls_back() -> Result<()> {
 copy = [".."]
 "#,
     )?;
-    assert!(repo.cage(&["spawn", "invalid"]).is_err());
+    assert!(repo.cage(&["create", "invalid"]).is_err());
     assert_clean(&ctx)?;
     create_worktree(&ctx, "valid", None)?;
-    assert!(repo.cage(&["clean", "--id", "valid"])?.contains("valid"));
+    assert!(repo.cage(&["clean", "valid"])?.contains("valid"));
     assert_clean(&ctx)
 }
 
@@ -265,14 +264,14 @@ fn clean_refuses_unmerged_tasks_before_removing_checkout() -> Result<()> {
     let tree = create_task(&ctx, "unmerged")?;
     fs::write(tree.join("tracked"), "valuable")?;
     run_git(&tree, &["commit", "--no-gpg-sign", "-am", "task work"])?;
-    for args in [vec!["clean", "--id", "unmerged"], vec!["clean"]] {
+    for args in [vec!["clean", "unmerged"], vec!["clean", "--all"]] {
         let error = repo.cage(&args).unwrap_err().to_string();
         assert!(error.contains("--force"), "{error}");
         assert_eq!(current_branch(&tree)?, "cage/unmerged/work");
         assert_eq!(fs::read(tree.join("tracked"))?, b"valuable");
         assert!(load_metadata(&ctx, "unmerged")?.is_some());
     }
-    repo.cage(&["clean", "--force"])?;
+    repo.cage(&["clean", "--all", "--force"])?;
     assert_clean(&ctx)
 }
 
@@ -285,7 +284,7 @@ fn absolute_missing_binary_leaves_no_tasks() -> Result<()> {
         .args([
             "run",
             "--wait",
-            "--name",
+            "-c",
             "missing-bin",
             "--",
             "/nonexistent/cage-binary-xyz",
@@ -304,7 +303,7 @@ fn missing_relative_program_rolls_back_after_hydration() -> Result<()> {
     let program = Path::new(".").join("cage-missing-program");
     let output = Command::new(env!("CARGO_BIN_EXE_cage"))
         .current_dir(&repo.0)
-        .args(["run", "--wait", "--name", "relative", "--"])
+        .args(["run", "--wait", "-c", "relative", "--"])
         .arg(program)
         .output()?;
     assert!(!output.status.success());
@@ -321,7 +320,7 @@ fn inspect_headless_run_and_clean_saved_output() -> Result<()> {
         "run",
         "--wait",
         "--no-sandbox",
-        "--name",
+        "-c",
         "demo",
         "--verify",
         "echo checked",
@@ -337,7 +336,8 @@ fn inspect_headless_run_and_clean_saved_output() -> Result<()> {
             summary: "checked".into()
         })
     );
-    let logs = repo.cage(&["logs", "Demo"])?;
+    assert!(repo.cage(&["logs", "Demo"]).is_err());
+    let logs = repo.cage(&["logs", "demo"])?;
     let mut parser = vt100::Parser::new(24, 120, 0);
     parser.process(logs.as_bytes());
     assert!(
@@ -348,7 +348,7 @@ fn inspect_headless_run_and_clean_saved_output() -> Result<()> {
     assert!(stdout.contains("checked") && !logs.contains("checked"));
     assert_eq!(repo.cage(&["logs", "demo", "--tail", "100"])?, logs);
     assert!(repo.cage(&["list"])?.contains("PASS"));
-    repo.cage(&["clean", "--id", "demo"])?;
+    repo.cage(&["clean", "demo"])?;
     assert!(!log_path(&ctx, "demo")?.exists());
     Ok(())
 }
@@ -397,7 +397,8 @@ fn inspect_saved_task_reports_changes_and_preserves_log_line_endings() -> Result
         &["commit", "--no-gpg-sign", "-am", "change tracked"],
     )?;
     fs::write(task.path.join("extra"), "new\n")?;
-    let diff = repo.cage(&["diff", "Demo"])?;
+    assert!(repo.cage(&["diff", "Demo"]).is_err());
+    let diff = repo.cage(&["diff", "demo"])?;
     let stat = repo.cage(&["diff", "demo", "--stat"])?;
     assert!(stat.contains("tracked") && stat.contains("?? extra"));
     assert!(!stat.contains("diff --git") && !stat.contains("+updated"));
@@ -449,7 +450,7 @@ fn inspect_saved_task_reports_changes_and_preserves_log_line_endings() -> Result
     let table = repo.cage(&["list"])?;
     assert!(table.contains("ERROR"), "{table}");
     assert!(table.contains("error: post-run failure"), "{table}");
-    repo.cage(&["clean", "--id", "demo", "--force"])?;
+    repo.cage(&["clean", "demo", "--force"])?;
     assert!(!log_path(&ctx, "demo")?.exists());
     assert!(repo
         .cage(&["logs", "demo"])
@@ -468,7 +469,7 @@ fn disabling_logs_keeps_exit_status_without_log_output() -> Result<()> {
         "run",
         "--wait",
         "--no-sandbox",
-        "--name",
+        "-c",
         "quiet",
         "--",
         "git",
@@ -519,7 +520,7 @@ fn run_keeps_tasks_after_nonzero_exit_or_failed_verification() -> Result<()> {
     let ctx = discover(&repo.0)?;
     for (name, command) in [("nonzero", "exit 7"), ("verify", "exit 0")] {
         let failed = repo.cage(&[
-            "run", "--wait", "--name", name, "--verify", "exit 5", "--", "sh", "-c", command,
+            "run", "--wait", "-c", name, "--verify", "exit 5", "--", "sh", "-c", command,
         ]);
         let message = failed.unwrap_err().to_string();
         let expected = if name == "verify" {
@@ -553,7 +554,7 @@ fn run_base_starts_at_requested_revision() -> Result<()> {
     run_git(&repo.0, &["commit", "--no-gpg-sign", "-am", "newer"])?;
     repo.cage(&[
         "run",
-        "--name",
+        "-c",
         "older",
         "--base",
         "HEAD~1",
@@ -678,7 +679,7 @@ fn clean_all_preflights_orphan_branches_and_metadata_before_any_removal() -> Res
     let refs = run_git(&repo.0, &["show-ref"])?;
     for id in ["orphan", "stale"] {
         let _lease = acquire_task_lease(&ctx, id)?;
-        let error = repo.cage(&["clean", "--force"]).unwrap_err();
+        let error = repo.cage(&["clean", "--all", "--force"]).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -702,12 +703,12 @@ fn clean_all_checks_for_dirty_tasks_before_removing_any() -> Result<()> {
     let first = create_task(&ctx, "alpha")?;
     let second = create_task(&ctx, "beta")?;
     fs::write(second.join("draft"), "keep")?;
-    let error = repo.cage(&["clean"]).unwrap_err().to_string();
+    let error = repo.cage(&["clean", "--all"]).unwrap_err().to_string();
     assert!(error.contains("--force"), "{error}");
     assert_eq!(current_branch(&first)?, "cage/alpha/work");
     assert_eq!(fs::read(second.join("draft"))?, b"keep");
-    repo.cage(&["clean", "--id", "beta", "--force"])?;
-    repo.cage(&["clean"])?;
+    repo.cage(&["clean", "beta", "--force"])?;
+    repo.cage(&["clean", "--all"])?;
     assert_clean(&ctx)
 }
 
@@ -722,24 +723,21 @@ fn clean_keeps_checkout_when_upstream_would_reject_branch_deletion() -> Result<(
     )?;
     let tree = create_task(&ctx, "alpha")?;
     run_git(&tree, &["branch", "--set-upstream-to=behind"])?;
-    let error = repo
-        .cage(&["clean", "--id", "alpha"])
-        .unwrap_err()
-        .to_string();
+    let error = repo.cage(&["clean", "alpha"]).unwrap_err().to_string();
     assert!(error.contains("--force"), "{error}");
     assert_eq!(current_branch(&tree)?, "cage/alpha/work");
     Ok(())
 }
 
 #[test]
-fn spawn_skips_ports_still_assigned_after_middle_task_removed() -> Result<()> {
+fn create_skips_ports_still_assigned_after_middle_task_removed() -> Result<()> {
     let repo = TempRepo::new()?;
     let ctx = discover(&repo.0)?;
     for id in ["a", "b", "c"] {
-        repo.cage(&["spawn", id])?;
+        repo.cage(&["create", id])?;
     }
-    repo.cage(&["clean", "--id", "b"])?;
-    repo.cage(&["spawn", "d"])?;
+    repo.cage(&["clean", "b"])?;
+    repo.cage(&["create", "d"])?;
     let ports: std::collections::BTreeSet<_> =
         list_metadata(&ctx)?.into_iter().map(|m| m.port).collect();
     assert_eq!(ports.len(), 3);
@@ -805,7 +803,6 @@ fn resume_reuses_checkout_appends_logs_and_replaces_results() -> Result<()> {
     let stdout = repo.cage(&[
         "run",
         "--wait",
-        "-r",
         "again",
         "--no-sandbox",
         "--verify",
@@ -860,7 +857,7 @@ resume_args = ["-c", "echo resume-run"]
         (&["-a", "local", "-p", "more"][..], "build-run"),
         (&["-p", "more"][..], "resume-run"),
     ] {
-        let mut cmd = vec!["run", "--wait", "-r", "again", "--no-sandbox"];
+        let mut cmd = vec!["run", "--wait", "again", "--no-sandbox"];
         cmd.extend_from_slice(args);
         assert!(repo.cage(&cmd)?.contains(expected));
         let record = load_metadata(&ctx, "again")?.unwrap();
@@ -884,7 +881,6 @@ fn resume_failure_and_active_lease_leave_worktree_intact() -> Result<()> {
         .cage(&[
             "run",
             "--wait",
-            "-r",
             "missing",
             "--no-sandbox",
             "--",
@@ -897,7 +893,7 @@ fn resume_failure_and_active_lease_leave_worktree_intact() -> Result<()> {
     let tree = create_task(&ctx, "busy")?;
     fs::write(tree.join("tracked"), "keep me")?;
     let resume = |args: &[&str]| {
-        let mut cmd = vec!["run", "--wait", "-r", "busy", "--no-sandbox"];
+        let mut cmd = vec!["run", "--wait", "busy", "--no-sandbox"];
         cmd.extend_from_slice(args);
         repo.cage(&cmd).unwrap_err().to_string()
     };
@@ -935,7 +931,6 @@ fn resume_without_logs_persists_failed_check_and_nonzero_exit() -> Result<()> {
         let mut cmd = vec![
             "run",
             "--wait",
-            "-r",
             "quiet",
             "--no-sandbox",
             "--verify",
@@ -1246,7 +1241,10 @@ fn dashboard_follow_up_prompt_replays_log_and_persists_fast_exit() -> Result<()>
     assert!(log.contains("previous run") && log.contains("build-run"));
     assert!(!log.contains("--- cage resume ---"));
 
-    dashboard.wait_for(&["OK quick"])?;
+    // Last executor and primary agent diverge. The dashboard must still
+    // dispatch the follow-up through the primary adapter's resume_args.
+    repo.cage(&["run", "quick", "--wait", "--", "git", "--version"])?;
+    dashboard.wait_for(&["OK quick", "generic"])?;
     dashboard.write_input(b"r")?;
     dashboard.wait_for(&["Follow-up Prompt"])?;
     dashboard.write_input(b"\x1b[200~again\x1b[201~")?;
@@ -1271,7 +1269,7 @@ fn dashboard_q_exits_without_killing_background_worker() -> Result<()> {
         vec![
             "run",
             "--no-sandbox",
-            "--name",
+            "-c",
             "bg",
             "--",
             "cmd",
@@ -1283,7 +1281,7 @@ fn dashboard_q_exits_without_killing_background_worker() -> Result<()> {
         vec![
             "run",
             "--no-sandbox",
-            "--name",
+            "-c",
             "bg",
             "--",
             "sh",
@@ -1324,7 +1322,7 @@ fn dashboard_run_ui_focuses_first_task_and_confirms_stop() -> Result<()> {
         "run".into(),
         "--ui".into(),
         "--no-sandbox".into(),
-        "--name".into(),
+        "-c".into(),
         "zzz".into(),
         "--".into(),
     ];
@@ -1373,15 +1371,15 @@ fn dashboard_live_sync_updates_tasks_and_pins_selection() -> Result<()> {
     create_task(&ctx, "alpha")?;
     let mut dashboard = Dashboard::spawn(&repo, vec!["ui".into()])?;
     dashboard.wait_for(&["Tasks: 1", "IDLE alpha"])?;
-    repo.cage(&["spawn", "beta"])?;
+    repo.cage(&["create", "beta"])?;
     dashboard.wait_for(&["Tasks: 2", "beta"])?;
-    repo.cage(&["spawn", "aaa"])?;
+    repo.cage(&["create", "aaa"])?;
     dashboard.wait_for(&["Tasks: 3", "aaa"])?;
     // Inserting a task before the selection must not change which task is selected.
     dashboard.write_input(b"x")?;
     dashboard.wait_for(&["Task 'alpha' is not running."])?;
-    repo.cage(&["clean", "--id", "beta"])?;
-    repo.cage(&["clean", "--id", "aaa"])?;
+    repo.cage(&["clean", "beta"])?;
+    repo.cage(&["clean", "aaa"])?;
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         let screen = dashboard.parser.lock().unwrap().screen().contents();
@@ -1449,10 +1447,10 @@ fn legacy_cage_branch_supports_discovery_resume_accept_and_clean() -> Result<()>
     let ctx = discover(&repo.0)?;
     init_cage_dir(&ctx)?;
 
-    // Branch-only legacy task: discovered by existing_task_ids and removed by clean --id.
+    // Branch-only legacy task: discovered by existing_task_ids and removed by ID-targeted clean.
     run_git(&repo.0, &["branch", "cage/legacy-only"])?;
     assert!(existing_task_ids(&ctx)?.contains("legacy-only"));
-    repo.cage(&["clean", "--id", "legacy-only"])?;
+    repo.cage(&["clean", "legacy-only"])?;
     assert!(run_git(&repo.0, &["branch", "--list", "cage/legacy-only"])?.is_empty());
 
     // Branch-only legacy task cleaned by clean_all.
@@ -1490,7 +1488,6 @@ fn legacy_cage_branch_supports_discovery_resume_accept_and_clean() -> Result<()>
     assert!(existing_task_ids(&ctx)?.contains("legacy"));
     let stdout = repo.cage(&[
         "run",
-        "-r",
         "legacy",
         "--wait",
         "--",

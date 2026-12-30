@@ -100,7 +100,7 @@ fn clean_dry_run_previews_without_deleting_and_respects_force() -> Result<()> {
             "run",
             "--wait",
             "--no-sandbox",
-            "--name",
+            "-c",
             "dirty",
             "--",
             "git",
@@ -180,7 +180,7 @@ fn clean_dry_run_previews_without_deleting_and_respects_force() -> Result<()> {
 #[test]
 fn clean_dry_run_single_id_and_human_output() -> Result<()> {
     let repo = TempRepo::new()?;
-    cage_ok(&repo, &["spawn", "preview"])?;
+    cage_ok(&repo, &["create", "preview"])?;
     let worktree = repo.0.join(".cage").join("worktrees").join("preview");
     fs::write(worktree.join("README.md"), "local edit\n")?;
     let meta: Value = serde_json::from_slice(&fs::read(
@@ -224,7 +224,7 @@ fn clean_dry_run_blocks_active_task_even_with_force() -> Result<()> {
         vec![
             "run",
             "--no-sandbox",
-            "--name",
+            "-c",
             "live",
             "--",
             "cmd",
@@ -235,7 +235,7 @@ fn clean_dry_run_blocks_active_task_even_with_force() -> Result<()> {
         vec![
             "run",
             "--no-sandbox",
-            "--name",
+            "-c",
             "live",
             "--",
             "sh",
