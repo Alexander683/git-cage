@@ -890,3 +890,86 @@ fn dashboard_renders_active_and_finished_durations() -> Result<()> {
     assert!(screen.contains("OK idle 8s"), "{screen}");
     Ok(())
 }
+
+#[test]
+fn dashboard_layout_handles_narrow_widths_resize_and_tiny_areas() -> Result<()> {
+    let repo = TempRepo::new()?;
+    let manager = dashboard_tasks(&repo)?;
+    let tasks = manager.tasks();
+    let mut state = AppState::new(SandboxTier::Disabled);
+
+    let area_80 = Rect::new(0, 0, 80, 20);
+    let [_, left_80, right_80, _] = panes(area_80);
+    assert_eq!((left_80.width, right_80.width), (24, 56));
+    assert_eq!(terminal_pane_inner_size(area_80), (16, 54));
+
+    let area_79 = Rect::new(0, 0, 79, 20);
+    let [_, left_79, right_79, _] = panes(area_79);
+    assert_eq!((left_79.width, right_79.width), (24, 55));
+    assert_eq!(terminal_pane_inner_size(area_79), (16, 53));
+
+    let area_60 = Rect::new(0, 0, 60, 12);
+    let [_, left_60, right_60, _] = panes(area_60);
+    assert_eq!((left_60.width, left_60.height), (24, 10));
+    assert_eq!((right_60.width, right_60.height), (36, 10));
+    assert_eq!(terminal_pane_inner_size(area_60), (8, 34));
+
+    let area_wide = Rect::new(0, 0, 100, 30);
+    let [_, left_wide, right_wide, _] = panes(area_wide);
+    assert_eq!((left_wide.width, right_wide.width), (30, 70));
+    assert_eq!(terminal_pane_inner_size(area_wide), (26, 68));
+
+    let area_borders_only = Rect::new(0, 0, 26, 4);
+    let [_, left_tiny, right_tiny, _] = panes(area_borders_only);
+    assert_eq!(
+        (left_tiny.width, right_tiny.width, right_tiny.height),
+        (24, 2, 2)
+    );
+    assert_eq!(terminal_pane_inner_size(area_borders_only), (1, 1));
+    assert_eq!(terminal_pane_inner_size(Rect::new(0, 0, 10, 3)), (1, 1));
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 20))?;
+    let draw_at = |terminal: &mut Terminal<TestBackend>,
+                   state: &mut AppState,
+                   width: u16,
+                   height: u16|
+     -> Result<String> {
+        terminal.backend_mut().resize(width, height);
+        terminal.draw(|frame| render(frame, state, tasks))?;
+        Ok(terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect())
+    };
+
+    for (width, height) in [(80, 20), (79, 20), (60, 12)] {
+        let screen = draw_at(&mut terminal, &mut state, width, height)?;
+        let sidebar_rect = panes(Rect::new(0, 0, width, height))[1];
+        let cells = terminal.backend().buffer().content();
+        let mut sidebar = String::new();
+        for y in sidebar_rect.top() as usize..sidebar_rect.bottom() as usize {
+            for x in sidebar_rect.left() as usize..sidebar_rect.right() as usize {
+                sidebar.push_str(cells[y * usize::from(width) + x].symbol());
+            }
+        }
+        assert!(
+            sidebar.contains("live"),
+            "missing selected task id in sidebar at {width}x{height} in {screen}"
+        );
+    }
+
+    // Small nonzero areas where borders consume all inner terminal space still render cleanly.
+    draw_at(&mut terminal, &mut state, 26, 4)?;
+    draw_at(&mut terminal, &mut state, 10, 3)?;
+
+    // Resizing back to a wider layout restores the proportional sidebar and full terminal view.
+    let wide = draw_at(&mut terminal, &mut state, 100, 30)?;
+    assert!(
+        wide.contains("live") && wide.contains("hello PTY"),
+        "{wide}"
+    );
+    Ok(())
+}
