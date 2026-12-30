@@ -144,6 +144,43 @@ fn verify_rejects_active_and_substituted_worktrees() -> Result<()> {
 }
 
 #[test]
+fn failed_verification_cleanup_cannot_leave_a_pass_or_running_verdict() -> Result<()> {
+    let (repo, ctx) = fixture("")?;
+    let stop = if cfg!(windows) {
+        "powershell -NoProfile -Command [IO.Directory]::CreateDirectory($env:CAGE_TEST_FAULT)"
+    } else {
+        r#"mkdir "$CAGE_TEST_FAULT""#
+    };
+    let temp = if cfg!(windows) {
+        "powershell -NoProfile -Command [IO.Directory]::Delete($env:CAGE_TEST_FAULT); [IO.File]::WriteAllText($env:CAGE_TEST_FAULT, 'occupied')"
+    } else {
+        r#"rmdir "$CAGE_TEST_FAULT" && echo occupied > "$CAGE_TEST_FAULT""#
+    };
+    for (id, command, path) in [
+        ("temp", temp, ctx.cage_dir.join("tmp").join("temp")),
+        ("stop", stop, worktree::stop_path(&ctx, "stop")?),
+    ] {
+        repo.cage(&["create", id])?;
+        let output = Command::new(CAGE)
+            .current_dir(&repo.0)
+            .env("CAGE_TEST_FAULT", &path)
+            .args(["verify", id, "--unsafe-verify", "--cmd", command])
+            .output()?;
+        assert!(path.exists(), "{output:?}");
+        assert!(!output.status.success(), "{output:?}");
+        let record = task(&ctx, id)?;
+        assert!(
+            matches!(record.last_verify, Some(VerifyOutcome::Failed { .. })),
+            "{record:?}"
+        );
+        assert!(record.verify_fingerprint.is_none());
+        assert!(!worktree::is_task_active(&ctx, id)?);
+        assert!(!repo.output(&["accept", id])?.status.success());
+    }
+    Ok(())
+}
+
+#[test]
 fn stop_cancels_standalone_verification_without_marking_the_agent_killed() -> Result<()> {
     let (repo, ctx) = fixture("")?;
     repo.cage(&["create", "task"])?;
@@ -173,6 +210,56 @@ fn stop_cancels_standalone_verification_without_marking_the_agent_killed() -> Re
     assert!(!worktree::stop_sentinel_exists(&ctx, "task"));
     assert!(!worktree::is_task_active(&ctx, "task")?);
     assert!(!ctx.cage_dir.join("tmp").join("task").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn sigint_cancels_manual_verification_and_skips_later_targets() -> Result<()> {
+    let (repo, ctx) = fixture("")?;
+    for id in ["first", "next"] {
+        repo.cage(&["create", id])?;
+    }
+    let before = task(&ctx, "next")?;
+    let mut child = Command::new(CAGE)
+        .current_dir(&repo.0)
+        .args([
+            "verify",
+            "first",
+            "next",
+            "--cmd",
+            r#"if [ "$CAGE_TASK_ID" = first ]; then sleep 10; fi"#,
+        ])
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let interrupted = polling::wait_until(Duration::from_secs(6), || {
+        Ok(task(&ctx, "first")?.last_verify == Some(VerifyOutcome::Running))
+    })
+    .and_then(|()| {
+        let status = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()?;
+        anyhow::ensure!(status.success(), "could not interrupt cage verify");
+        Ok(())
+    });
+    if interrupted.is_err() {
+        let _ = child.kill();
+    }
+    let output = child.wait_with_output()?;
+    interrupted?;
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Interrupted by signal"),
+        "{output:?}"
+    );
+    let first = task(&ctx, "first")?;
+    assert!(matches!(
+        first.last_verify,
+        Some(VerifyOutcome::Failed { .. })
+    ));
+    assert!(!first.killed);
+    assert!(!worktree::is_task_active(&ctx, "first")?);
+    assert_eq!(task(&ctx, "next")?, before);
     Ok(())
 }
 

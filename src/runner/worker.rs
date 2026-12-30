@@ -339,14 +339,16 @@ fn run_worker_inner(
     };
     // Keep potentially slow temporary file cleanup under the task lease only.
     let cleanup = worktree::cleanup_task_tmp_dir(&ctx, &id);
-    let result = result.and(cleanup);
-    // No stop request can slip between this final check and lease release.
-    let transition = worktree::lock_lifecycle(&ctx)?;
-    if cancelled() {
-        let killed = worktree::record_task_killed(&ctx, &id);
-        worktree::remove_stop_sentinel(&ctx, &id)?;
-        killed?;
-    }
+    // Keep the task lease until even a failed final transition is recorded.
+    let transition = worktree::lock_lifecycle(&ctx);
+    let finish = match &transition {
+        Ok(_) if cancelled() => {
+            worktree::record_task_killed(&ctx, &id).and(worktree::remove_stop_sentinel(&ctx, &id))
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(anyhow::anyhow!("{error:#}")),
+    };
+    let result = result.and(cleanup).and(finish);
     if let Err(ref err) = result {
         if *handshake_ok {
             worktree::record_task_error(&ctx, &id, &format!("{err:#}"))?;

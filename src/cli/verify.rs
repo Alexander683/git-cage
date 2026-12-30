@@ -92,14 +92,24 @@ fn verify_one(
         &cancelled,
     );
     let cleanup = worktree::cleanup_task_tmp_dir(ctx, id);
-    let transition = worktree::lock_lifecycle(ctx)?;
+    let transition = worktree::lock_lifecycle(ctx);
     let result = if cancelled() {
         Err(anyhow::anyhow!("Verification stopped"))
     } else {
         result
     };
-    worktree::remove_stop_sentinel(ctx, id)?;
-    let (outcome, fingerprint) = result.unwrap_or_else(worker::verification_error);
+    let cleanup = cleanup.and(match &transition {
+        Ok(_) => worktree::remove_stop_sentinel(ctx, id),
+        Err(error) => Err(anyhow::anyhow!("{error:#}")),
+    });
+    // A cleanup failure must never leave RUNNING on disk or bless a passing
+    // check. Preserve a stricter verdict such as STALE if one already exists.
+    let (outcome, fingerprint) = match (&cleanup, result) {
+        (Err(error), Ok((VerifyOutcome::Passed { .. }, _))) => {
+            worker::verification_error(anyhow::anyhow!("{error:#}"))
+        }
+        (_, result) => result.unwrap_or_else(worker::verification_error),
+    };
     record.verify_fingerprint = fingerprint;
     record.last_verify = Some(outcome);
     worktree::save_metadata(ctx, &record)?;
