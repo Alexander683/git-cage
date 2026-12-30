@@ -306,10 +306,11 @@ struct CleanPreviewJson {
     items: Vec<worktree::CleanPreviewItem>,
 }
 
-pub(super) fn clean(id: Option<&str>, force: bool, dry_run: bool, json: bool) -> Result<()> {
+pub(super) fn clean(targets: super::Targets, force: bool, dry_run: bool, json: bool) -> Result<()> {
+    let selected = targets.explicit_ids()?;
     let ctx = git::discover(Path::new("."))?;
     if dry_run {
-        let items = worktree::preview_clean(&ctx, id, force)?;
+        let items = worktree::preview_clean_tasks(&ctx, selected.as_deref(), force)?;
         if json {
             let payload = CleanPreviewJson {
                 schema_version: crate::cli::output::JSON_SCHEMA_VERSION,
@@ -354,11 +355,13 @@ pub(super) fn clean(id: Option<&str>, force: bool, dry_run: bool, json: bool) ->
         }
         return Ok(());
     }
-    if let Some(id) = id {
-        worktree::remove_worktree(&ctx, id, force)?;
+    let ids = match &selected {
+        Some(ids) => worktree::clean_selected(&ctx, ids, force)?,
+        None => worktree::clean_all(&ctx, force)?,
+    };
+    if let [id] = ids.as_slice() {
         println!("Cleaned {id}");
     } else {
-        let ids = worktree::clean_all(&ctx, force)?;
         println!("Cleaned {} tasks {}", ids.len(), ids.join(", "));
     }
     Ok(())

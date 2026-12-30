@@ -1,4 +1,4 @@
-use super::output;
+use super::{output, Targets};
 use crate::{
     git::{
         self,
@@ -9,34 +9,18 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use std::{
-    collections::HashSet,
     path::Path,
     time::{Duration, Instant},
 };
 
 const NO_TASKS_TO_WAIT: &str = "No tasks to wait for";
 
-fn snapshot_all_ids(ctx: &RepoContext) -> Result<Vec<String>> {
-    Ok(worktree::list_metadata(ctx)?
-        .into_iter()
-        .map(|record| record.task.id)
-        .collect())
-}
-
-fn sanitize_unique_ids(ids: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut unique = Vec::new();
-    for raw in ids {
-        let id = worktree::sanitize_id(&raw);
-        if seen.insert(id.clone()) {
-            unique.push(id);
-        }
+fn resolve_targets(ctx: &RepoContext, selection: Targets) -> Result<Vec<String>> {
+    let all = selection.all;
+    let targets = selection.metadata_ids(ctx)?;
+    if all {
+        return Ok(targets);
     }
-    unique
-}
-
-fn resolve_explicit_targets(ctx: &RepoContext, ids: Vec<String>) -> Result<Vec<String>> {
-    let targets = sanitize_unique_ids(ids);
     if targets.is_empty() {
         bail!("{NO_TASKS_TO_WAIT}");
     }
@@ -114,25 +98,19 @@ fn format_summary_table(summary: &output::WaitSummaryJson) -> String {
 }
 
 pub(super) fn wait(
-    ids: Vec<String>,
-    all: bool,
+    selection: Targets,
     timeout_secs: Option<u64>,
     json: bool,
     require_all: bool,
 ) -> Result<()> {
     let ctx = git::discover(Path::new("."))?;
-    let targets = if all {
-        let targets = snapshot_all_ids(&ctx)?;
-        if targets.is_empty() {
-            if json {
-                emit_summary_json(&output::build_wait_summary(Vec::new(), require_all, false))?;
-            }
-            bail!("{NO_TASKS_TO_WAIT}");
+    let targets = resolve_targets(&ctx, selection)?;
+    if targets.is_empty() {
+        if json {
+            emit_summary_json(&output::build_wait_summary(Vec::new(), require_all, false))?;
         }
-        targets
-    } else {
-        resolve_explicit_targets(&ctx, ids)?
-    };
+        bail!("{NO_TASKS_TO_WAIT}");
+    }
 
     // Signal handling only stops this wait command; it never stops background tasks.
     let shutdown = SignalShutdown::new()?;
@@ -249,29 +227,28 @@ mod tests {
     }
 
     #[test]
-    fn explicit_ids_are_sanitized_deduped_and_validated() -> Result<()> {
+    fn explicit_ids_are_deduped_and_validated_without_normalizing() -> Result<()> {
         let repo = TempRepo::new()?;
         let ctx = git::discover(&repo.0)?;
         save_task(&ctx, "alpha")?;
         save_task(&ctx, "beta")?;
 
-        let targets = resolve_explicit_targets(
-            &ctx,
-            vec![
-                "Alpha!".to_owned(),
-                "alpha".to_owned(),
-                "Beta".to_owned(),
-                "beta".to_owned(),
-            ],
-        )?;
-        assert_eq!(targets, ["alpha".to_owned(), "beta".to_owned()]);
+        let explicit = |ids: &[&str]| Targets {
+            ids: ids.iter().map(|id| id.to_string()).collect(),
+            all: false,
+        };
+        let targets = resolve_targets(&ctx, explicit(&["beta", "alpha", "beta", "alpha"]))?;
+        assert_eq!(targets, ["beta", "alpha"]);
+        for invalid in ["Alpha!", "Beta", "../alpha", ""] {
+            assert!(resolve_targets(&ctx, explicit(&[invalid])).is_err());
+        }
 
-        let error = resolve_explicit_targets(&ctx, vec!["missing".to_owned()])
+        let error = resolve_targets(&ctx, explicit(&["missing"]))
             .err()
             .context("unknown task should fail")?;
         assert_eq!(error.to_string(), "Unknown task 'missing'");
 
-        let empty = resolve_explicit_targets(&ctx, Vec::new())
+        let empty = resolve_targets(&ctx, explicit(&[]))
             .err()
             .context("empty target list should fail")?;
         assert_eq!(empty.to_string(), NO_TASKS_TO_WAIT);
@@ -282,12 +259,16 @@ mod tests {
     fn snapshot_all_ids_uses_metadata_snapshot() -> Result<()> {
         let repo = TempRepo::new()?;
         let ctx = git::discover(&repo.0)?;
-        assert!(snapshot_all_ids(&ctx)?.is_empty());
+        let all = || Targets {
+            ids: Vec::new(),
+            all: true,
+        };
+        assert!(resolve_targets(&ctx, all())?.is_empty());
 
         save_task(&ctx, "beta")?;
         save_task(&ctx, "alpha")?;
         assert_eq!(
-            snapshot_all_ids(&ctx)?,
+            resolve_targets(&ctx, all())?,
             ["alpha".to_owned(), "beta".to_owned()]
         );
         Ok(())

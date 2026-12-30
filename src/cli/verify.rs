@@ -1,4 +1,7 @@
-use super::run::{resolve_verify_extra_rw_paths, worktree_policy, VerifyOptions};
+use super::{
+    run::{resolve_verify_extra_rw_paths, worktree_policy, VerifyOptions},
+    Targets,
+};
 use crate::{
     config::{CageConfig, VerifyConfig},
     event::VerifyOutcome,
@@ -13,24 +16,14 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{path::Path, time::Duration};
 
 pub(super) fn verify(
-    id: Option<String>,
-    all: bool,
+    targets: Targets,
     cmd: Option<String>,
     verify_timeout: Option<u64>,
     unsafe_verify: bool,
 ) -> Result<()> {
     let ctx = git::discover(Path::new("."))?;
     let config = CageConfig::load(&ctx.repo_root)?;
-    let ids = if all {
-        worktree::list_metadata(&ctx)?
-            .into_iter()
-            .map(|record| record.task.id)
-            .collect()
-    } else {
-        vec![worktree::sanitize_id(
-            &id.context("Specify a task ID or --all")?,
-        )]
-    };
+    let ids = targets.metadata_ids(&ctx)?;
     ensure!(!ids.is_empty(), "No tasks to verify");
     let shutdown = SignalShutdown::new()?;
     let mut failures = 0;
@@ -53,6 +46,7 @@ pub(super) fn verify(
             }
         }
     }
+    ensure!(!shutdown.interrupted(), "Interrupted by signal");
     ensure!(failures == 0, "Verification failed for {failures} task(s)");
     Ok(())
 }

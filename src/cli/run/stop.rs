@@ -1,34 +1,38 @@
-use crate::git::{worktree, RepoContext};
+use crate::{
+    cli::Targets,
+    git::{worktree, RepoContext},
+};
 use anyhow::{bail, Context, Result};
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::cli) enum StopOutcome {
+pub(super) enum StopOutcome {
     Stopped,
     NotRunning,
 }
 
-pub(in crate::cli) fn stop_task(ctx: &RepoContext, id: &str) -> Result<StopOutcome> {
-    worktree::validate_id(id)?;
-    let metadata_exists = worktree::load_metadata(ctx, id)?.is_some();
-    let worktree_exists = ctx.worktrees_dir.join(id).is_dir();
-    let lock_path = worktree::lock_path(ctx, id)?;
-    let lock_exists = fs::symlink_metadata(&lock_path).is_ok();
-    if !metadata_exists && !worktree_exists && !lock_exists {
-        bail!("Unknown task '{id}'");
-    }
-    let transition = worktree::lock_lifecycle(ctx)?;
-    if !worktree::is_task_active(ctx, id)? {
-        worktree::remove_stop_sentinel(ctx, id)?;
-        return Ok(StopOutcome::NotRunning);
-    }
-    worktree::create_stop_sentinel(ctx, id)?;
-    drop(transition);
-    wait_inactive(ctx, &[id.to_owned()], Duration::from_secs(10))?;
-    Ok(StopOutcome::Stopped)
+#[derive(Default)]
+struct StopReport<'a> {
+    stopped: Vec<&'a str>,
+    idle: Vec<&'a str>,
+    failures: Vec<String>,
 }
 
-pub(in crate::cli) fn stop_all(ctx: &RepoContext) -> Result<Vec<String>> {
+impl StopReport<'_> {
+    fn check(&self) -> Result<()> {
+        if !self.failures.is_empty() {
+            bail!("Stopping tasks failed: {}", self.failures.join(", "));
+        }
+        Ok(())
+    }
+}
+
+fn all_candidates(ctx: &RepoContext) -> Result<Vec<String>> {
     let mut candidates = worktree::existing_task_ids(ctx)?;
     let locks = worktree::locks_dir(ctx)?;
     if locks.try_exists().context("Checking task lock directory")? {
@@ -42,76 +46,103 @@ pub(in crate::cli) fn stop_all(ctx: &RepoContext) -> Result<Vec<String>> {
             }
         }
     }
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-    let transition = worktree::lock_lifecycle(ctx)?;
-    let mut active = Vec::new();
-    for id in candidates {
-        if worktree::is_task_active(ctx, &id)? {
-            active.push(id);
-        }
-    }
-    if active.is_empty() {
-        return Ok(active);
-    }
-    for id in &active {
-        let _ = worktree::stop_path(ctx, id)?;
-    }
-    for id in &active {
-        worktree::create_stop_sentinel(ctx, id)?;
-    }
-    drop(transition);
-    wait_inactive(ctx, &active, Duration::from_secs(10))?;
-    Ok(active)
+    Ok(candidates.into_iter().collect())
 }
 
-fn wait_inactive(ctx: &RepoContext, ids: &[String], timeout: Duration) -> Result<()> {
-    let start = std::time::Instant::now();
-    loop {
-        let mut active = None;
-        for id in ids {
-            if worktree::is_task_active(ctx, id)? {
-                active = Some(id);
-                break;
-            }
-        }
-        if let Some(id) = active {
-            if start.elapsed() >= timeout {
-                bail!("Timed out waiting for task '{id}' to stop");
-            }
-            std::thread::sleep(Duration::from_millis(30));
-            continue;
-        }
-        return Ok(());
+pub(in crate::cli) fn stop_tasks(ctx: &RepoContext, targets: Targets) -> Result<()> {
+    let all = targets.all;
+    let ids = match targets.explicit_ids()? {
+        Some(ids) => ids,
+        None => all_candidates(ctx)?,
+    };
+    let report = stop_batch(ctx, ids.iter().map(String::as_str), !all, STOP_TIMEOUT)?;
+    for id in &report.stopped {
+        println!("Stopped {id}");
     }
+    for id in &report.idle {
+        println!("Task '{id}' is not running.");
+    }
+    if all || ids.len() > 1 {
+        if report.stopped.is_empty() && report.failures.is_empty() {
+            println!("No active tasks.");
+        } else {
+            println!(
+                "Stopped {} tasks, {} failed.",
+                report.stopped.len(),
+                report.failures.len()
+            );
+        }
+    }
+    report.check()
+}
+
+pub(super) fn stop_task(ctx: &RepoContext, id: &str) -> Result<StopOutcome> {
+    let report = stop_batch(ctx, [id], true, STOP_TIMEOUT)?;
+    report.check()?;
+    Ok(if report.stopped.is_empty() {
+        StopOutcome::NotRunning
+    } else {
+        StopOutcome::Stopped
+    })
 }
 
 pub(super) fn stop_and_wait(ctx: &RepoContext, ids: &[String], timeout: Duration) -> Result<()> {
-    if ids.is_empty() {
-        return Ok(());
+    stop_batch(ctx, ids.iter().map(String::as_str), false, timeout)?.check()
+}
+
+fn request_stop(ctx: &RepoContext, id: &str, check_exists: bool) -> Result<bool> {
+    if worktree::is_task_active(ctx, id)? {
+        worktree::create_stop_sentinel(ctx, id)?;
+        return Ok(true);
     }
+    if check_exists
+        && !ctx.worktrees_dir.join(id).is_dir()
+        && worktree::load_metadata(ctx, id)?.is_none()
+    {
+        bail!("Unknown task '{id}'");
+    }
+    worktree::remove_stop_sentinel(ctx, id)?;
+    Ok(false)
+}
+
+fn stop_batch<'a>(
+    ctx: &RepoContext,
+    ids: impl IntoIterator<Item = &'a str>,
+    check_exists: bool,
+    timeout: Duration,
+) -> Result<StopReport<'a>> {
+    let mut report = StopReport::default();
+    let mut pending = Vec::new();
+    let mut ids = ids.into_iter().peekable();
+    if ids.peek().is_none() {
+        return Ok(report);
+    }
+    // Publish every request before waiting. Workers need this lock to finish.
     let transition = worktree::lock_lifecycle(ctx)?;
-    let mut requested = Vec::new();
-    let mut errors = Vec::new();
     for id in ids {
-        let request = worktree::is_task_active(ctx, id).and_then(|active| {
-            if active {
-                worktree::create_stop_sentinel(ctx, id)?;
-                requested.push(id.clone());
-            }
-            Ok(())
-        });
-        if let Err(error) = request {
-            errors.push(format!("{id}: {error:#}"));
+        match request_stop(ctx, id, check_exists) {
+            Ok(true) => pending.push(id),
+            Ok(false) => report.idle.push(id),
+            Err(error) => report.failures.push(format!("{id}: {error:#}")),
         }
     }
     drop(transition);
-    if let Err(error) = wait_inactive(ctx, &requested, timeout) {
-        errors.push(format!("{error:#}"));
+    let start = Instant::now();
+    while !pending.is_empty() {
+        pending.retain(|&id| {
+            match worktree::is_task_active(ctx, id) {
+                Ok(false) => report.stopped.push(id),
+                Ok(true) if start.elapsed() < timeout => return true,
+                Ok(true) => report
+                    .failures
+                    .push(format!("Timed out waiting for task '{id}' to stop")),
+                Err(error) => report.failures.push(format!("{id}: {error:#}")),
+            }
+            false
+        });
+        if !pending.is_empty() {
+            std::thread::sleep(Duration::from_millis(30));
+        }
     }
-    if !errors.is_empty() {
-        bail!("Stopping tasks failed: {}", errors.join(", "));
-    }
-    Ok(())
+    Ok(report)
 }

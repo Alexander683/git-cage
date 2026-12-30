@@ -6,8 +6,8 @@ mod wait;
 pub(super) use dashboard::{dashboard, UiLaunchOptions};
 use prepare::{allocate_task_ids, create_task_record, rollback_created, sandbox_policy};
 pub(super) use prepare::{resolve_verify_extra_rw_paths, spawn, worktree_policy};
-use stop::stop_and_wait;
-pub(super) use stop::{stop_all, stop_task, StopOutcome};
+pub(super) use stop::stop_tasks;
+use stop::{stop_and_wait, stop_task, StopOutcome};
 use wait::wait_for_tasks;
 
 use crate::{

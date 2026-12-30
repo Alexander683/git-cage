@@ -3,6 +3,7 @@ mod inspect;
 mod output;
 mod run;
 mod show;
+mod targets;
 mod verify;
 mod wait;
 
@@ -13,8 +14,9 @@ use crate::{
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use inspect::{accept_task, clean, doctor, open_task};
-use run::{dashboard, run, spawn, stop_all, stop_task, RunOptions, StopOutcome, UiLaunchOptions};
+use run::{dashboard, run, spawn, stop_tasks, RunOptions, UiLaunchOptions};
 use std::path::{Path, PathBuf};
+use targets::Targets;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -104,14 +106,10 @@ pub(crate) enum Commands {
         #[arg(last = true)]
         passthrough: Vec<String>,
     },
-    /// Check a task again without running an agent. Defaults to the saved or configured check.
+    /// Check tasks in sequence using saved or configured checks. Any failure fails the command.
     Verify {
-        /// Task ID from cage list.
-        #[arg(conflicts_with = "all", required_unless_present = "all")]
-        id: Option<String>,
-        /// Check every task in sequence. Any unsuccessful check fails the command.
-        #[arg(long)]
-        all: bool,
+        #[command(flatten)]
+        targets: Targets,
         /// Override and save the verification shell command.
         #[arg(long)]
         cmd: Option<String>,
@@ -124,12 +122,8 @@ pub(crate) enum Commands {
     },
     /// Wait for existing background tasks to finish without stopping them on Ctrl+C.
     Wait {
-        /// Task IDs to wait for.
-        #[arg(conflicts_with = "all", required_unless_present = "all")]
-        ids: Vec<String>,
-        /// Snapshot and wait for every task present when the command starts.
-        #[arg(long)]
-        all: bool,
+        #[command(flatten)]
+        targets: Targets,
         /// Stop waiting after this many seconds and exit non-zero.
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
@@ -140,14 +134,10 @@ pub(crate) enum Commands {
         #[arg(long)]
         require_all: bool,
     },
-    /// Stop an active background task.
+    /// Stop selected background tasks and verification checks.
     Stop {
-        /// Task ID to stop.
-        #[arg(conflicts_with = "all", required_unless_present = "all")]
-        id: Option<String>,
-        /// Stop every active task in this repository.
-        #[arg(long)]
-        all: bool,
+        #[command(flatten)]
+        targets: Targets,
     },
     /// Show the unified live dashboard for all tasks.
     Ui {
@@ -241,11 +231,10 @@ pub(crate) enum Commands {
         #[arg(long)]
         keep: bool,
     },
-    /// Remove worktrees and branches for one task or all cage tasks.
+    /// Remove selected tasks' worktrees and branches. Use --all to clean every task.
     Clean {
-        /// Remove only this task (default: all tasks).
-        #[arg(long)]
-        id: Option<String>,
+        #[command(flatten)]
+        targets: Targets,
         /// Discard unmerged branches, uncommitted changes and untracked files.
         #[arg(long)]
         force: bool,
@@ -289,11 +278,11 @@ pub fn run_cli() -> Result<()> {
             );
         }
         Commands::Clean {
-            id,
+            targets,
             force,
             dry_run,
             json,
-        } => clean(id.as_deref(), force, dry_run, json)?,
+        } => clean(targets, force, dry_run, json)?,
         Commands::Doctor => doctor()?,
         Commands::Run {
             agent,
@@ -335,34 +324,20 @@ pub fn run_cli() -> Result<()> {
             passthrough,
         })?,
         Commands::Verify {
-            id,
-            all,
+            targets,
             cmd,
             verify_timeout,
             unsafe_verify,
-        } => verify::verify(id, all, cmd, verify_timeout, unsafe_verify)?,
+        } => verify::verify(targets, cmd, verify_timeout, unsafe_verify)?,
         Commands::Wait {
-            ids,
-            all,
+            targets,
             timeout,
             json,
             require_all,
-        } => wait::wait(ids, all, timeout, json, require_all)?,
-        Commands::Stop { id, all } => {
+        } => wait::wait(targets, timeout, json, require_all)?,
+        Commands::Stop { targets } => {
             let ctx = git::discover(Path::new("."))?;
-            if all {
-                let stopped = stop_all(&ctx)?;
-                if stopped.is_empty() {
-                    println!("No active tasks.");
-                } else {
-                    println!("Stopped {} tasks: {}", stopped.len(), stopped.join(", "));
-                }
-            } else if let Some(id) = id {
-                match stop_task(&ctx, &id)? {
-                    StopOutcome::Stopped => println!("Stopped {id}"),
-                    StopOutcome::NotRunning => println!("Task '{id}' is not running."),
-                }
-            }
+            stop_tasks(&ctx, targets)?;
         }
         Commands::List { json, fast } => inspect::list(json, fast)?,
         Commands::Compare {
