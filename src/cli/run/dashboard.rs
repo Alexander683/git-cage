@@ -83,7 +83,8 @@ pub(in crate::cli) fn dashboard(
                     .is_some();
             if !has_verify_command {
                 return Ok(ActionOutcome::Message(format!(
-                    "No verification command configured for '{task_id}'. Run `cage verify --cmd <cmd> {task_id}` or set [verify].command."
+                    "No verification command configured for '{task_id}'. Run `cage verify --cmd <cmd> {}` or set [verify].command.",
+                    worktree::id_arg(&task_id)
                 )));
             }
             spawn_verification(ctx, &task_id, &ui_options)?;

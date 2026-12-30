@@ -33,7 +33,7 @@ cage run -c parser -a opencode -p "优化解析器" --wait -- --format json
 
 宿主需要在启动头部输出可识别的事件（有界头部预算内的前置非 JSON stderr 提示会被跳过）。格式变化或事件截断仍可能导致无法获取 ID。上表最后一列说明了成功执行后未获得 ID 时的续跑方式。
 
-请把 `-a` 和 Cage 选项写在 `--` 前面。分隔符之后的参数原样透传给宿主 CLI，日志保留宿主原始格式。Cage 自己的 `--json` 只控制启动信息或结果汇总格式，不会要求宿主输出事件流。如需查看宿主版本且不绑定会话，可执行普通命令 `cage run foo -- claude --version`。
+请把 `-a` 和 Cage 选项写在 `--` 前面。`--` 之后的参数属于调用方自负的高级透传通道：Cage 会原样传给宿主 CLI，日志保留宿主原始格式；Cage 自己的 `--json` 只控制启动信息或结果汇总格式，不会要求宿主输出事件流。Cage **不会**完整解析各宿主 CLI 的参数语法，也不保证任意透传参数（例如写在 `resume` 子命令之前的 Codex 选项如 `-m o3 resume ...`，或其他宿主自定义的会话切换参数）不与会话管理冲突；Cage 只保留少量高风险护栏——`dsh`/`gemini`/`opencode` 的显式会话参数校验、首次绑定时的 `--help`/`--version` 拦截，以及 Codex 在 `--last` 降级续跑时禁止 `--all`、在 `--one-shot` 时禁止首词 `resume`/`fork` 与 `--last`/`--all`，以防止静默跨工作树误选会话。如需查看宿主版本且不绑定会话，可执行普通命令 `cage run foo -- claude --version`。
 
 如果任务尚未精确绑定、但你已有明确的宿主会话，可以在带提示词的命令中使用 `-a dsh -- --session-id <id>`、`-a gemini -- --resume <uuid>` 或 `-a opencode -- --session <id>`。助手成功退出后会确认该 ID。已绑定的 ID 不能被替换，这几种宿主也不能在 `--one-shot` 中指定已有会话。
 

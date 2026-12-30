@@ -35,7 +35,7 @@ pub(super) fn allocate_task_ids(
     agents: &[String],
 ) -> Result<Vec<String>> {
     if let Some(id) = name {
-        worktree::validate_id(id)?;
+        worktree::validate_new_id(id)?;
     }
     if agents.len() <= 1 {
         if let Some(raw) = name {
@@ -190,7 +190,7 @@ pub(in crate::cli) fn create(
     id: &str,
     base: Option<&str>,
 ) -> Result<(WorktreeMetadata, HydrationReport, TaskLease)> {
-    worktree::validate_id(id)?;
+    worktree::validate_new_id(id)?;
     let base_commit = resolve_base(ctx, base)?;
     let verify = VerifyOptions::default();
     let (record, report, lease) =

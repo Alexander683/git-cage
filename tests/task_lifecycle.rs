@@ -265,15 +265,10 @@ fn host_and_generic_passthrough_keep_old_option_names_and_use_the_same_tree() ->
 }
 
 #[test]
-fn leading_dash_ids_and_prompt_on_generic_commands_are_rejected() -> Result<()> {
+fn leading_dash_ids_are_blocked_on_create_but_legacy_tasks_stay_manageable() -> Result<()> {
     let (repo, ctx) = fixture()?;
     repo.cage(&["create", "foo"])?;
-    for args in [
-        &["create", "--", "-dash"][..],
-        &["create", "--", "--"],
-        &["show", "--", "-dash"],
-        &["clean", "--", "-dash"],
-    ] {
+    for args in [&["create", "--", "-dash"][..], &["create", "--", "--"]] {
         rejected(&repo, args, "cannot start with '-'")?;
     }
     rejected(
@@ -293,6 +288,82 @@ fn leading_dash_ids_and_prompt_on_generic_commands_are_rejected() -> Result<()> 
         &["run", "foo", "-p", "hi", "--", "--json"],
         "no primary agent",
     )?;
+
+    // Seed legacy leading-dash worktrees (`-old` and `--all`) + v0.3 metadata on disk.
+    let head = run_git(&repo.0, &["rev-parse", "HEAD"])?;
+    for (id, port, file) in [("-old", 4998u16, "old.txt"), ("--all", 4999u16, "all.txt")] {
+        let legacy_path = ctx.worktrees_dir.join(id);
+        let branch = format!("cage/{id}");
+        run_git(
+            &repo.0,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &branch,
+                "--",
+                legacy_path.to_str().context("legacy path")?,
+            ],
+        )?;
+        fs::write(legacy_path.join(file), format!("from {id}"))?;
+        fs::write(
+            ctx.cage_dir.join("meta").join(format!("{id}.json")),
+            serde_json::to_vec(&serde_json::json!({
+                "id": id,
+                "branch": branch,
+                "path": legacy_path,
+                "port": port,
+                "agent": "generic",
+                "base_commit": head,
+                "hydrated_copies": [],
+                "last_exit_code": 0,
+                "has_run": true,
+                "verify_cmd": "git status --short",
+                "last_verify": {"Passed": {"summary": "legacy"}}
+            }))?,
+        )?;
+    }
+
+    let list = repo.cage(&["list"])?;
+    assert!(
+        list.contains("-old") && list.contains("--all") && list.contains("foo"),
+        "{list}"
+    );
+    for id in ["-old", "--all"] {
+        let shown: Value = serde_json::from_str(&repo.cage(&["show", "--json", "--", id])?)?;
+        assert_eq!(shown["id"], id);
+        // Active task error hints must include `--` before leading-dash IDs.
+        let lease = worktree::acquire_task_lease(&ctx, id)?;
+        rejected(&repo, &["accept", "--", id], &format!("cage stop -- {id}"))?;
+        drop(lease);
+        // Stale verification hints must include `--` so `--all` never suggests verifying the whole repo.
+        rejected(
+            &repo,
+            &["accept", "--", id],
+            &format!("cage verify -- {id}"),
+        )?;
+    }
+
+    // `cage verify -- --all` must verify only the `--all` task, leaving `-old` stale.
+    let verified_all = repo.cage(&["verify", "--", "--all"])?;
+    assert!(
+        verified_all.contains("--all PASS") && !verified_all.contains("-old PASS"),
+        "{verified_all}"
+    );
+    rejected(&repo, &["accept", "--", "-old"], "cage verify -- -old")?;
+
+    repo.cage(&["accept", "--", "--all"])?;
+    assert_eq!(fs::read(repo.0.join("all.txt"))?, b"from --all");
+    assert!(!ctx.worktrees_dir.join("--all").exists());
+
+    repo.cage(&["verify", "--", "-old"])?;
+    repo.cage(&["accept", "--", "-old"])?;
+    assert_eq!(fs::read(repo.0.join("old.txt"))?, b"from -old");
+    assert!(!ctx.worktrees_dir.join("-old").exists());
+
+    let preview = repo.cage(&["clean", "--all", "--dry-run"])?;
+    assert!(preview.contains("foo"), "{preview}");
+    repo.cage(&["stop", "--all"])?;
     assert_eq!(worktree::list_metadata(&ctx)?.len(), 1);
     Ok(())
 }

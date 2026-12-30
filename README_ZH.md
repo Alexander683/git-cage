@@ -203,7 +203,7 @@ cage run docs -p "为每个公共方法添加示例"
 
 ### 4. 无需助手账号，直接尝试本地命令
 
-不指定 `-a` 时，`--` 后的内容作为普通命令执行。对已有任务执行 `cage run foo -- cargo test` 会保留原有主助手和主会话。
+不指定 `-a` 且不带提示词（`-p`/`--prompt-file`）时，`--` 后的内容作为普通命令执行。对已有任务执行 `cage run foo -- cargo test` 会保留原有主助手和主会话；提供提示词时（例如 `cage run foo -p "继续" -- --json`），会默认路由给主助手并将 `--` 后的参数透传给宿主 CLI。
 
 ```sh
 cage run -c smoke --wait --plain --verify "git diff --check" -- git status --short --branch

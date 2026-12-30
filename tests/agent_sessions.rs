@@ -227,6 +227,42 @@ fn prompt_with_passthrough_defaults_to_primary_and_host_args_stay_flexible() -> 
     let err = f.invoke(&["run", "unbound", "-p", "go", "--", "--json"], false)?;
     assert!(err.contains("no primary agent"), "{err}");
 
+    // Codex --one-shot rejects session selectors and cross-worktree --all/--last.
+    for selector in [
+        &["resume", "--last", "--all"][..],
+        &["-m", "o3", "resume", "--last", "--all"],
+        &["resume", ID],
+        &["fork", ID],
+        &["--all"],
+        &["--last"],
+    ] {
+        let mut args = vec![
+            "run",
+            "primary",
+            "--one-shot",
+            "--wait",
+            "-a",
+            "codex",
+            "-p",
+            "inspect",
+            "--",
+        ];
+        args.extend_from_slice(selector);
+        assert!(f.invoke(&args, false)?.contains("--one-shot"));
+    }
+
+    // Codex fallback via --last refuses --all so it stays scoped to the task worktree.
+    f.run("fallback", &["-c", "-a", "codex", "-p", "silent"])?;
+    let error = f.invoke(
+        &["run", "fallback", "-p", "go", "--wait", "--", "--all"],
+        false,
+    )?;
+    assert!(error.contains("--all"), "{error}");
+    assert_eq!(
+        f.record("fallback")?.primary_session(),
+        &PrimarySession::Host
+    );
+
     // Explicit host session selectors on --one-shot are still rejected for dsh/gemini/opencode.
     for (agent, selector) in [
         ("dsh", &["--session-id", "other"][..]),

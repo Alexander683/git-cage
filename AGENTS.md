@@ -55,7 +55,7 @@
   - `--verify` 在 `verify.sandbox = true`（默认）且宿主处于 `OS Filesystem` 层级时同样施加 OS 写围栏（仅放行 worktree、私有 `.cage/tmp/<id>`、`verify.extra_rw_paths` 与标准工具链缓存目录），可用 `--unsafe-verify` 显式关闭。
   - 新建任务分支为 `cage/<id>/work`，同时向后兼容识别、续跑、合并与清理历史 `cage/<id>` 分支。
   - `accept_worktree(ctx, id, squash, keep)` 持有仓库级 `.cage/accept.lock` 与目标任务的 `TaskLease`，只采纳并默认清理目标任务。`clean` 必须显式指定 ID 或 `--all`。批量删除按 ID 排序获取全部目标租约并统一预检，`--force` 不可绕过活动任务保护，`--dry-run` 仅读取并预览。
-  - `stop` 在生命周期锁内向全部目标发布请求，再共用一次有界等待。`verify` 逐任务检查并汇总失败，收到中断后停止后续验收。任务 ID 严禁以 `-` 开头。
+  - `stop` 在生命周期锁内向全部目标发布请求，再共用一次有界等待。`verify` 逐任务检查并汇总失败，收到中断后停止后续验收。新建任务 ID 严禁以 `-` 开头（历史 `-` 开头任务保留读取/管理/清理兼容）。
 - **终端安全退出：** 进入 TUI 前必须安装 `std::panic::set_hook` 与 RAII 终端守卫，保证正常退出、`Ctrl+C` 或 Panic 时都会退出 Alternate Screen、恢复 Raw Mode 与光标；退出 `cage ui` 不得终止独立后台运行的 `__worker` 进程。
 
 ## 5. 编码风格

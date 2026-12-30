@@ -26,7 +26,7 @@ Prepare `.cage/`. With `--write-config`, creates a default `.cage.toml` if absen
 
 Create a task branch (`cage/<id>/work`) and worktree from `HEAD` or the given revision, prepare [configured files](configuration.md), allocate a port and save an `IDLE` task. No agent or background worker starts. A duplicate ID fails.
 
-Use a nonempty ID of lowercase ASCII letters, digits, hyphens and underscores, without a leading hyphen. Avoid reserved device names such as `con` and `nul`. Supply exact IDs for existing tasks. Cage rejects invalid IDs instead of rewriting them.
+Use a nonempty ID of lowercase ASCII letters, digits, hyphens and underscores, without a leading hyphen. Avoid reserved device names such as `con` and `nul`. Supply exact IDs for existing tasks. Cage rejects invalid IDs instead of rewriting them. Existing legacy tasks with a leading hyphen can still be listed, inspected, accepted, stopped and cleaned (put options before `--`, e.g. `cage clean -- -foo`).
 
 Existing metadata, worktrees and legacy `cage/<id>` branches remain supported. See the [migration table](../../CHANGELOG.md#breaking-changes-and-migration-from-v03x).
 

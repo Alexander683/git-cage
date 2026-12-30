@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `cage accept foo --prune-others` | `cage accept foo`, then explicitly select other tasks with e.g. `cage clean bar baz` |
 
 - `run` requires an existing task ID unless you pass `-c` / `--create`. Use `--base` only when creating tasks. Use `run -c parser -a codex,claude -p "Optimize"` for parallel runs.
-- Supply exact lowercase task IDs (no leading hyphen). Invalid IDs are rejected.
+- Supply exact lowercase task IDs. New task IDs cannot start with `-`; legacy tasks with a leading hyphen remain inspectable and cleanable (e.g. `cage clean -- -foo`). Invalid IDs are rejected.
 - `clean` always needs a target, even with `--force` or `--dry-run`. Preview repository-wide cleanup with `cage clean --all --dry-run`. Accepting a task never removes its siblings. The dashboard merge dialog no longer has a `p` toggle.
 - Existing metadata, worktrees and legacy `cage/<id>` branches remain usable. Automation retains JSON schema version 1.
 

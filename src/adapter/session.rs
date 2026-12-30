@@ -166,6 +166,16 @@ pub(crate) fn prepare(
             explicit.is_none(),
             "--one-shot cannot resume a host session"
         );
+        if !custom && agent == "codex" {
+            ensure!(
+                !matches!(options.first().map(String::as_str), Some("resume" | "fork"))
+                    && !options.iter().any(|arg| {
+                        let name = arg.split_once('=').map_or(arg.as_str(), |(k, _)| k);
+                        matches!(name, "--last" | "--all")
+                    }),
+                "--one-shot cannot resume a Codex session or search across worktrees with --all"
+            );
+        }
         return Ok((build()?, SessionPlan::Independent));
     }
     if let RunMode::Resume(Some(saved)) = mode {
@@ -189,6 +199,14 @@ pub(crate) fn prepare(
             _ => bail!("Adapter '{agent}' does not support exact session recovery"),
         };
         return Ok((spec, SessionPlan::Continue));
+    }
+    if !custom && agent == "codex" && mode == RunMode::Resume(None) {
+        ensure!(
+            !options
+                .iter()
+                .any(|arg| arg == "--all" || arg.starts_with("--all=")),
+            "Remove --all to keep Codex --last scoped to this task's worktree"
+        );
     }
     // Help/version can exit successfully without creating the requested
     // session. Never pin a generated UUID on the strength of that exit code.

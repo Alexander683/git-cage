@@ -328,7 +328,13 @@ fn reserved_device_names_and_stems_are_safe_task_ids() -> Result<()> {
         validate_id(&id)?;
     }
     for invalid in ["-", "--", "-foo", "--all"] {
+        assert!(validate_new_id(invalid).is_err(), "{invalid}");
+        // Existing/legacy IDs remain readable so upgraded repos can still inspect and clean them.
+        assert!(validate_id(invalid).is_ok(), "{invalid}");
+    }
+    for invalid in ["", "Foo", "a/b", "con", "nul.txt"] {
         assert!(validate_id(invalid).is_err(), "{invalid}");
+        assert!(validate_new_id(invalid).is_err(), "{invalid}");
     }
     Ok(())
 }

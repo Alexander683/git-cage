@@ -195,6 +195,20 @@ fn dashboard_renders_tasks_and_parsed_output() -> Result<()> {
         stale.contains("[STALE]") && stale.contains("cage verify live"),
         "{stale}"
     );
+    manager.get_mut("live").unwrap().id = "--all".into();
+    terminal.draw(|frame| render(frame, &mut state, manager.tasks()))?;
+    let legacy_stale: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        legacy_stale.contains("cage verify -- --all"),
+        "{legacy_stale}"
+    );
+    manager.get_mut("--all").unwrap().id = "live".into();
     state.selected = 1;
     state.modal = ModalState::ConfirmStop {
         task_id: "idle".into(),

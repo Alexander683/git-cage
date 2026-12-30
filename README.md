@@ -203,7 +203,7 @@ cage run docs -p "Add an example for each public method"
 
 ### 4. Try a local command without an agent account
 
-Use `--` without `-a` to run a command. On an existing task, `cage run foo -- cargo test` leaves the primary agent and session intact.
+Use `--` without `-a` or a prompt (`-p`/`--prompt-file`) to run a generic command. On an existing task, `cage run foo -- cargo test` leaves the primary agent and session intact; when a prompt is given without `-a` (for example `cage run foo -p "Continue" -- --json`), Cage defaults to the primary agent and forwards arguments after `--` to that host CLI.
 
 ```sh
 cage run -c smoke --wait --plain --verify "git diff --check" -- git status --short --branch

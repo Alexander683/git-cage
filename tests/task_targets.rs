@@ -40,8 +40,6 @@ fn target_lists_are_required_exclusive_and_never_sanitized() -> Result<()> {
             vec![command, "../alpha"],
             vec![command, "Alpha"],
             vec![command, "alpha!"],
-            vec![command, "--", "-alpha"],
-            vec![command, "--", "--"],
         ] {
             let result = repo.output(&args)?;
             assert!(!result.status.success(), "{args:?}");

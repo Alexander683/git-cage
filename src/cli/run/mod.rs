@@ -83,7 +83,11 @@ impl RunOptions {
     fn validate(&mut self) -> Result<()> {
         let has_prompt = self.prompt.is_some() || self.prompt_file.is_some();
         if let Some(id) = &self.id {
-            worktree::validate_id(id)?;
+            if self.create {
+                worktree::validate_new_id(id)?;
+            } else {
+                worktree::validate_id(id)?;
+            }
         } else if !self.create {
             bail!("Missing task ID. Use cage run <ID> -p <text> or cage run --create [ID] -a <agent> -p <text>.");
         }

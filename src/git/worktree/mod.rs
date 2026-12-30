@@ -85,14 +85,24 @@ fn reserved_device_name(id: &str) -> bool {
     )
 }
 
-pub fn sanitize_id(raw: &str) -> String {
-    let id = filtered_id(raw);
-    let id = id.trim_start_matches('-').to_owned();
+fn normalize_id(raw: &str, trim_leading_dash: bool) -> String {
+    let filtered = filtered_id(raw);
+    let id = if trim_leading_dash {
+        filtered.trim_start_matches('-').to_owned()
+    } else {
+        filtered
+    };
     if id.is_empty() {
         "task".into()
     } else if reserved_device_name(&id)
         || raw.split_once('.').is_some_and(|(stem, _)| {
-            reserved_device_name(filtered_id(stem).trim_start_matches('-'))
+            let stem = filtered_id(stem);
+            let stem = if trim_leading_dash {
+                stem.trim_start_matches('-')
+            } else {
+                stem.as_str()
+            };
+            reserved_device_name(stem)
         })
     {
         format!("task-{id}")
@@ -101,13 +111,33 @@ pub fn sanitize_id(raw: &str) -> String {
     }
 }
 
+pub fn sanitize_id(raw: &str) -> String {
+    normalize_id(raw, true)
+}
+
+/// Validate an existing or legacy task ID (permits legacy leading '-' so old
+/// tasks can still be inspected, stopped, accepted, and cleaned).
 pub(crate) fn validate_id(id: &str) -> Result<()> {
+    ensure!(normalize_id(id, false) == id, "Invalid cage task id {id:?}");
+    Ok(())
+}
+
+/// Validate a newly created task ID (must not start with '-').
+pub(crate) fn validate_new_id(id: &str) -> Result<()> {
     ensure!(
         !id.starts_with('-'),
         "Invalid cage task id {id:?}: task IDs cannot start with '-'"
     );
-    ensure!(sanitize_id(id) == id, "Invalid cage task id {id:?}");
-    Ok(())
+    validate_id(id)
+}
+
+/// Format an existing/legacy task ID for CLI command hints.
+pub(crate) fn id_arg(id: &str) -> String {
+    if id.starts_with('-') {
+        format!("-- {id}")
+    } else {
+        id.into()
+    }
 }
 
 pub fn branch_name(id: &str) -> String {
@@ -227,7 +257,7 @@ fn git_path(path: &Path) -> Result<&str> {
 }
 
 pub fn create_worktree(ctx: &RepoContext, id: &str, base_ref: Option<&str>) -> Result<PathBuf> {
-    validate_id(id)?;
+    validate_new_id(id)?;
     init_cage_dir(ctx)?;
     let path = ctx.worktrees_dir.join(id);
     check_directory(&path)?;
