@@ -101,6 +101,18 @@ pub(crate) fn accept_with_policy(
     let branch = resolve_task_branch(ctx, id, record.as_ref())?;
     check_branch(root, &branch)?;
     let checkout = ctx.worktrees_dir.join(id);
+    if !keep {
+        // Avoid committing and merging when the requested cleanup is already
+        // known to fail (e.g. a locked checkout or a branch moved elsewhere).
+        let scope = super::cleanup_scope(ctx, Some(&[id.to_owned()]))?;
+        let target = scope.get(id).context("Missing cleanup target")?;
+        let item = super::inspect_clean_target(ctx, id, target, true, false)?;
+        ensure!(
+            item.would_remove,
+            "Cannot remove task '{id}' after merging. {}",
+            item.blockers.join(", ")
+        );
+    }
     if let Some(meta) = &mut record {
         // Snapshot and cleanup must both refer to the leased checkout.
         ensure!(
@@ -120,6 +132,7 @@ pub(crate) fn accept_with_policy(
         // Stale metadata or a branch switch must never snapshot another checkout.
         ensure!(
             canonicalize_path(path)? == checkout
+                && super::matches_registration(ctx, path)?
                 && resolve_git_dir(path, "--git-common-dir")? == ctx.git_common_dir
                 && current_branch(path)? == branch,
             "Expected {branch} to be checked out at {}",

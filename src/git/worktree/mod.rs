@@ -45,6 +45,7 @@ use std::{
 pub struct WorktreeEntry {
     pub path: PathBuf,
     branch: Option<String>,
+    detached_head: Option<String>,
     locked: bool,
 }
 
@@ -176,6 +177,7 @@ pub(crate) fn load_resume_record(ctx: &RepoContext, id: &str) -> Result<Worktree
     // Never grant sandbox access to the main checkout or a substituted worktree.
     ensure!(
         canonicalize_path(path)? == ctx.worktrees_dir.join(id)
+            && matches_registration(ctx, path)?
             && resolve_git_dir(path, "--git-common-dir")? == ctx.git_common_dir
             && current_branch(path)? == record.branch,
         "Expected {} to be checked out at {}",
@@ -239,29 +241,57 @@ pub fn create_worktree(ctx: &RepoContext, id: &str, base_ref: Option<&str>) -> R
 }
 
 pub fn list_worktrees(ctx: &RepoContext) -> Result<Vec<WorktreeEntry>> {
-    let output = match run_git(&ctx.repo_root, &["worktree", "list", "--porcelain", "-z"]) {
-        Ok(output) => output,
-        // Git 2.34 (Ubuntu 22.04) only offers the line-delimited format.
-        Err(error) if error.to_string().contains("unknown switch") => {
-            run_git(&ctx.repo_root, &["worktree", "list", "--porcelain"])?.replace('\n', "\0")
+    let (output, separator) =
+        match git_output(&ctx.repo_root, &["worktree", "list", "--porcelain", "-z"]) {
+            Ok(output) => (output, 0),
+            // Git 2.34 (Ubuntu 22.04) only offers the line-delimited format.
+            Err(error) if error.to_string().contains("unknown switch") => (
+                git_output(&ctx.repo_root, &["worktree", "list", "--porcelain"])?,
+                b'\n',
+            ),
+            Err(error) => return Err(error),
+        };
+    // A sibling linked worktree can have an arbitrary byte path on Unix.
+    let mut fields = output.split(|&b| b == separator).map(|field| {
+        if separator == b'\n' {
+            field.strip_suffix(b"\r").unwrap_or(field)
+        } else {
+            field
         }
-        Err(error) => return Err(error),
-    };
+    });
     let mut entries = Vec::new();
-    for entry in output.split("\0\0").filter(|entry| !entry.is_empty()) {
-        let mut fields = entry.split('\0');
-        let path = fields
-            .next()
-            .and_then(|field| field.strip_prefix("worktree "))
+    while let Some(first) = fields.next() {
+        if first.is_empty() {
+            continue;
+        }
+        let path = first
+            .strip_prefix(b"worktree ")
             .context("Missing worktree path in git worktree list")?;
-        let raw = PathBuf::from(path);
+        let raw = super::diff::literal_path(path)?;
+        let mut branch = None;
+        let mut head = None;
+        let mut detached = false;
+        let mut locked = false;
+        for field in fields.by_ref().take_while(|field| !field.is_empty()) {
+            if let Some(name) = field.strip_prefix(b"branch refs/heads/") {
+                branch = Some(String::from_utf8_lossy(name).into_owned());
+            } else if let Some(oid) = field.strip_prefix(b"HEAD ") {
+                head = Some(oid);
+            } else if field == b"detached" {
+                detached = true;
+            } else if field == b"locked" || field.starts_with(b"locked ") {
+                locked = true;
+            }
+        }
         entries.push(WorktreeEntry {
             path: canonicalize_path(&raw).unwrap_or(raw),
-            branch: fields
-                .clone()
-                .find_map(|field| field.strip_prefix("branch refs/heads/"))
-                .map(str::to_owned),
-            locked: fields.any(|field| field == "locked" || field.starts_with("locked ")),
+            branch,
+            detached_head: if detached {
+                Some(std::str::from_utf8(head.context("Missing detached HEAD")?)?.to_owned())
+            } else {
+                None
+            },
+            locked,
         });
     }
     Ok(entries)
@@ -396,6 +426,7 @@ fn remove_corrupt_log(ctx: &RepoContext, id: &str) {
 #[derive(Default)]
 struct CleanTarget {
     branch: Option<String>,
+    detached_head: Option<String>,
     registered: bool,
     blockers: Vec<String>,
 }
@@ -422,6 +453,7 @@ fn cleanup_scope(
                 .context("Invalid worktree id")?;
             let target = scope.entry(id.to_owned()).or_default();
             target.registered = true;
+            target.detached_head = checkout.detached_head;
             if checkout.locked {
                 target.blockers.push("worktree is locked by Git".into());
             }
@@ -563,6 +595,23 @@ pub(crate) fn preview_clean_tasks(
         .collect()
 }
 
+fn matches_registration(ctx: &RepoContext, path: &Path) -> Result<bool> {
+    // A stale registration can outlive the checkout. Check both directions:
+    // a copied .git file could point to a sibling in the very same repository.
+    let marker = path.join(".git");
+    if !marker.is_file() || marker.is_symlink() {
+        return Ok(false);
+    }
+    let admin = resolve_git_dir(path, "--git-dir")?;
+    let backlink = admin.join("gitdir");
+    if admin.parent() != Some(&ctx.git_common_dir.join("worktrees")) || backlink.is_symlink() {
+        return Ok(false);
+    }
+    let pointer = fs::read_to_string(&backlink)
+        .with_context(|| format!("Reading Git worktree backlink {}", backlink.display()))?;
+    Ok(canonicalize_path(&admin.join(pointer.trim_end_matches(['\r', '\n'])))? == marker)
+}
+
 fn inspect_clean_target(
     ctx: &RepoContext,
     id: &str,
@@ -579,11 +628,17 @@ fn inspect_clean_target(
         .context("Checking task temporary directory")?;
     let worktree_dir = ctx.worktrees_dir.join(id);
     check_directory(&worktree_dir)?;
-    let worktree_path = worktree_dir.is_dir().then_some(worktree_dir);
     let branch = target.branch.clone();
     let mut blockers = target.blockers.clone();
-    if worktree_path.is_some() && !target.registered {
-        blockers.push("worktree directory is not registered with Git".to_owned());
+    let worktree_path = worktree_dir
+        .try_exists()
+        .context("Checking worktree directory")?
+        .then_some(worktree_dir);
+    let substituted = worktree_path.as_deref().is_some_and(|path| {
+        !target.registered || !matches_registration(ctx, path).unwrap_or(false)
+    });
+    if substituted {
+        blockers.push("directory does not match its Git worktree registration".to_owned());
     }
     if metadata.is_dir() || (tmp_dir_exists && !tmp_dir.is_dir()) {
         blockers.push("unexpected task metadata or temporary path type".to_owned());
@@ -592,20 +647,31 @@ fn inspect_clean_target(
     let active = preview && is_task_active(ctx, id)?;
     let inspect_changes = preview || !force;
     let dirty = match &worktree_path {
-        Some(path) if inspect_changes && target.registered => !status_porcelain(path)?.is_empty(),
+        Some(path) if inspect_changes && !substituted => !status_porcelain(path)?.is_empty(),
         _ => false,
     };
-    let unmerged = inspect_changes
-        && branch
-            .as_deref()
-            .is_some_and(|name| ensure_merged(ctx, name).is_err());
+    let detached_unmerged = inspect_changes
+        && target.detached_head.as_deref().is_some_and(|head| {
+            git_output(
+                &ctx.repo_root,
+                &["merge-base", "--is-ancestor", head, "HEAD"],
+            )
+            .is_err()
+        });
+    let unmerged = detached_unmerged
+        || inspect_changes
+            && branch
+                .as_deref()
+                .is_some_and(|name| ensure_merged(ctx, name).is_err());
     if active {
         blockers.push("task is active (running or verifying)".to_owned());
     }
     if !force && dirty {
         blockers.push("worktree has uncommitted changes (use --force)".to_owned());
     }
-    if !force && unmerged {
+    if !force && detached_unmerged {
+        blockers.push("detached commit is not merged into HEAD (use --force)".to_owned());
+    } else if !force && unmerged {
         blockers.push("branch is not merged into HEAD or upstream (use --force)".to_owned());
     }
     Ok(CleanPreviewItem {

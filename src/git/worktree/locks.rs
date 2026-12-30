@@ -304,15 +304,35 @@ fn parse_seatbelt_profile_id(filename: &str) -> Option<&str> {
     (!worktree_id.is_empty()).then_some(worktree_id)
 }
 
-fn is_orphan_task_id(ctx: &RepoContext, id: &str) -> bool {
-    if validate_id(id).is_err() || !matches!(is_task_active(ctx, id), Ok(false)) {
-        return false;
-    }
+fn task_files_absent(ctx: &RepoContext, id: &str) -> bool {
     let metadata_exists = super::store::metadata_path(ctx, id)
         .and_then(|path| path.try_exists().context("Checking metadata"))
         .unwrap_or(true);
     let worktree_exists = ctx.worktrees_dir.join(id).try_exists().unwrap_or(true);
     !metadata_exists && !worktree_exists
+}
+
+fn remove_if_orphan(ctx: &RepoContext, id: &str, remove: impl FnOnce()) {
+    // A launcher can reuse an orphan's ID between enumeration and deletion.
+    // Recheck under its lease, without blocking other IDs during directory I/O.
+    let Ok(path) = lock_path(ctx, id) else { return };
+    if !task_files_absent(ctx, id) {
+        return;
+    }
+    let had_lock = path.try_exists().unwrap_or(true);
+    let Ok(lease) = acquire_task_lease(ctx, id) else {
+        return;
+    };
+    if !task_files_absent(ctx, id) {
+        return;
+    }
+    remove();
+    if !had_lock {
+        if let Ok(_transition) = lock_lifecycle(ctx) {
+            drop(lease);
+            let _ = retry_windows_io(|| fs::remove_file(&path));
+        }
+    }
 }
 
 pub(crate) fn sweep_orphan_tmp_files(ctx: &RepoContext) {
@@ -333,14 +353,45 @@ pub(crate) fn sweep_orphan_tmp_files(ctx: &RepoContext) {
         let Some(name) = file_name.to_str() else {
             continue;
         };
-        if file_type.is_dir() && is_orphan_task_id(ctx, name) {
-            let _ = retry_windows_io(|| fs::remove_dir_all(entry.path()));
+        if file_type.is_dir() {
+            remove_if_orphan(ctx, name, || {
+                let _ = cleanup_task_tmp_dir(ctx, name);
+            });
         } else if file_type.is_file() {
             if let Some(id) = parse_seatbelt_profile_id(name) {
-                if is_orphan_task_id(ctx, id) {
+                remove_if_orphan(ctx, id, || {
                     let _ = retry_windows_io(|| fs::remove_file(entry.path()));
-                }
+                });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::{discover, tests::TempRepo};
+
+    #[test]
+    fn orphan_sweep_holds_a_lease_until_temporary_files_are_gone() -> Result<()> {
+        let repo = TempRepo::new()?;
+        let ctx = discover(&repo.0)?;
+        let orphan = ensure_task_tmp_dir(&ctx, "orphan")?;
+        let profile = tmp_root(&ctx)?.join("cage-seatbelt-orphan-123-1.sb");
+        fs::write(&profile, "temporary profile")?;
+        let mut removed = false;
+        remove_if_orphan(&ctx, "orphan", || {
+            assert!(acquire_launch_lease(&ctx, "orphan").is_err());
+            removed = true;
+        });
+        assert!(removed);
+        assert!(!lock_path(&ctx, "orphan")?.exists());
+        let lease = acquire_launch_lease(&ctx, "orphan")?;
+        sweep_orphan_tmp_files(&ctx);
+        assert!(orphan.is_dir() && profile.is_file());
+        drop(lease);
+        sweep_orphan_tmp_files(&ctx);
+        assert!(!orphan.exists() && !profile.exists());
+        Ok(())
     }
 }

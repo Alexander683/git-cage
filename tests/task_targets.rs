@@ -241,3 +241,99 @@ fn clean_removes_only_the_requested_stale_registration() -> Result<()> {
     assert!(load_metadata(&ctx, "old")?.is_none());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn clean_ignores_an_unrelated_non_utf8_worktree_path() -> Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let (repo, ctx) = fixture(&["a"])?;
+    let other = ctx.cage_dir.join(OsStr::from_bytes(b"other-\xff"));
+    let status = Command::new("git")
+        .current_dir(&repo.0)
+        .args(["worktree", "add", "--detach", "--"])
+        .arg(&other)
+        .status()?;
+    assert!(status.success());
+    repo.cage(&["clean", "a"])?;
+    assert!(other.join(".git").is_file());
+    Ok(())
+}
+
+#[test]
+fn clean_preflights_detached_commits_before_removing_siblings() -> Result<()> {
+    let (repo, ctx) = fixture(&["a", "z"])?;
+    let tree = ctx.worktrees_dir.join("z");
+    run_git(&tree, &["checkout", "--detach"])?;
+    run_git(&tree, &["commit", "--allow-empty", "-m", "detached work"])?;
+    let head = run_git(&tree, &["rev-parse", "HEAD"])?;
+    let preview = preview_clean(&ctx, Some("z"), false)?;
+    let result = repo.output(&["clean", "a", "z"])?;
+    assert!(!result.status.success());
+    assert!(ctx.worktrees_dir.join("a").is_dir());
+    assert_eq!(run_git(&tree, &["rev-parse", "HEAD"])?, head);
+    assert!(preview[0].unmerged && preview[0].needs_force && !preview[0].would_remove);
+    repo.cage(&["clean", "--force", "a", "z"])?;
+    assert!(!tree.exists());
+    Ok(())
+}
+
+#[test]
+fn copied_git_file_cannot_authorize_a_moved_tasks_replacement() -> Result<()> {
+    let (repo, ctx) = fixture(&["moved"])?;
+    let path = ctx.worktrees_dir.join("moved");
+    let real = ctx.cage_dir.join("actual");
+    run_git(
+        &repo.0,
+        &[
+            "worktree",
+            "move",
+            "--",
+            path.to_str().context("worktree path")?,
+            real.to_str().context("destination path")?,
+        ],
+    )?;
+    fs::create_dir(&path)?;
+    fs::copy(real.join(".git"), path.join(".git"))?;
+    fs::write(path.join("unexpected"), "unrelated")?;
+    let head = run_git(&real, &["rev-parse", "HEAD"])?;
+    let record = load_metadata(&ctx, "moved")?;
+    for args in [
+        &["run", "moved", "--wait", "--", "git", "status"][..],
+        &["verify", "moved", "--cmd", "git status"],
+        &["accept", "moved", "--keep"],
+    ] {
+        let out = repo.output(args)?;
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        assert_eq!(load_metadata(&ctx, "moved")?, record);
+        assert_eq!(run_git(&real, &["rev-parse", "HEAD"])?, head);
+    }
+    assert!(!repo.0.join("unexpected").exists());
+    Ok(())
+}
+
+#[test]
+fn clean_does_not_discard_a_directory_substituted_for_a_stale_checkout() -> Result<()> {
+    let (repo, ctx) = fixture(&["a", "z", "other"])?;
+    let tree = ctx.worktrees_dir.join("z");
+    fs::remove_dir_all(&tree)?;
+    fs::create_dir(&tree)?;
+    fs::write(tree.join("keep"), b"not a worktree")?;
+    let preview = preview_clean(&ctx, Some("z"), true)?;
+    let result = repo.output(&["clean", "--force", "a", "z"])?;
+    assert!(!result.status.success());
+    assert!(ctx.worktrees_dir.join("a").is_dir());
+    assert_eq!(fs::read(tree.join("keep"))?, b"not a worktree");
+    assert!(!preview[0].would_remove);
+    fs::copy(
+        ctx.worktrees_dir.join("other").join(".git"),
+        tree.join(".git"),
+    )?;
+    assert!(!preview_clean(&ctx, Some("z"), true)?[0].would_remove);
+    assert!(!repo
+        .output(&["clean", "--force", "a", "z"])?
+        .status
+        .success());
+    assert!(ctx.worktrees_dir.join("a").is_dir());
+    assert_eq!(fs::read(tree.join("keep"))?, b"not a worktree");
+    Ok(())
+}

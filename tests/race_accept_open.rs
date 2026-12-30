@@ -442,6 +442,24 @@ fn accept_leaves_an_unrelated_background_worker_running() -> Result<()> {
 }
 
 #[test]
+fn accept_preflights_locked_checkout_before_snapshot_or_merge() -> Result<()> {
+    let repo = temp_repo()?;
+    let tree = spawn_alpha(&repo)?;
+    fs::write(tree.join("draft"), "keep")?;
+    run_git(&repo.0, &["worktree", "lock", tree.to_str().unwrap()])?;
+    let refs = run_git(&repo.0, &["show-ref"])?;
+    let output = repo.output(&["accept", "alpha"])?;
+    assert!(!output.status.success());
+    assert_eq!(run_git(&repo.0, &["show-ref"])?, refs);
+    assert_eq!(fs::read(tree.join("draft"))?, b"keep");
+    assert!(!repo.0.join("draft").exists());
+    repo.cage(&["accept", "alpha", "--keep"])?;
+    assert_eq!(fs::read(repo.0.join("draft"))?, b"keep");
+    assert!(tree.exists());
+    Ok(())
+}
+
+#[test]
 fn accept_refuses_mismatched_metadata_before_removing_a_checkout() -> Result<()> {
     let repo = temp_repo()?;
     let ctx = discover(&repo.0)?;

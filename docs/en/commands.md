@@ -182,7 +182,7 @@ cage clean --all --dry-run
 
 `clean` requires explicit targets even with `--force` or `--dry-run`. `--all` includes legacy task branches and orphaned metadata. It succeeds on an empty selection. `--dry-run` previews only the selected tasks without changes. Cage reports blockers per task. Blockers alone do not fail the preview. `--json` requires `--dry-run`. An unknown ID fails the selection, including previews.
 
-Cage acquires all selected task leases in stable order and checks every target before deleting any. A dirty worktree or unmerged branch blocks the batch. Git may still consider a squash-merged branch unmerged. **`--force` discards local edits, untracked files and unmerged branches.** Active tasks remain protected. Unexpected Git or filesystem errors during deletion may leave a partially completed batch. Check the report and `cage list` before retrying.
+Cage acquires all selected task leases in stable order and checks every target before deleting any. Local edits, unmerged branches and unmerged detached HEAD commits block the batch. Git may still consider a squash-merged branch unmerged. **`--force` can discard all of these changes, including untracked files.** Active tasks, pending launches, Git-locked worktrees and directories that no longer match their Git registrations remain protected. Unexpected Git or filesystem errors during deletion may leave a partially completed batch. Check the report and `cage list` before retrying.
 
 ## Recheck a task before merging
 
