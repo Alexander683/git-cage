@@ -30,8 +30,8 @@ cargo test --locked --test run_wait_json run_wait_json_multi_agent_default_vs_re
 To try a task yourself, pass a command after `--`. Look for `## cage/local-check/work` in the output, then remove the example task.
 
 ```sh
-cargo run --locked -- run --name local-check --wait --plain -- git status --short --branch
-cargo run --locked -- clean --id local-check
+cargo run --locked -- run -c local-check --wait --plain -- git status --short --branch
+cargo run --locked -- clean local-check
 ```
 
 ## Where to make changes

@@ -10,7 +10,7 @@ import time
 from terminal import export
 
 HERE = Path(__file__).resolve().parent
-COMMAND = ('cage run -a codex,claude,gemini --name ttl '
+COMMAND = ('cage run -c ttl -a codex,claude,gemini '
            '-p "Expire cached entries after their TTL" --verify "cargo test" --ui')
 SOURCE = """pub struct Entry {
     pub value: &'static str,
@@ -53,8 +53,9 @@ def record(root, binary):
     def tmux(*args):
         return run("tmux", "-S", str(root / "socket"), "-f", "/dev/null", *args)
 
-    if run("cage", "--version").strip() != "cage 0.3.2":
-        raise RuntimeError("Build git-cage 0.3.2 before recording")
+    version = run("cage", "--version").strip()
+    if not version.startswith("cage 0.4."):
+        raise RuntimeError(f"Expected cage 0.4.x for this demo, got {version}")
     run("git", "init", "-q", "-b", "main")
     if Path(run("git", "rev-parse", "--show-toplevel").strip()) != repo:
         raise RuntimeError("Expected an isolated Git repository")
@@ -156,7 +157,7 @@ def record(root, binary):
         wait_for("Commit", lambda s: "cage: accept ttl-codex (squash)" in s)
         hold(2.5)
         run("cargo", "test", "--offline", "--quiet")
-        return frames, shots
+        return frames, shots, version
     finally:
         tmux("kill-server")
         subprocess.run(["cage", "stop", "--all"], cwd=repo, env=env, check=False)
@@ -166,6 +167,6 @@ if __name__ == "__main__":
     cage = Path(sys.argv[1]).resolve(strict=True)
     out = Path(sys.argv[2]).resolve()
     with tempfile.TemporaryDirectory(prefix="cage-demo-") as tmp:
-        recorded, screenshots = record(Path(tmp), cage)
+        recorded, screenshots, version = record(Path(tmp), cage)
     out.mkdir(exist_ok=True, parents=True)
-    export(recorded, screenshots, out)
+    export(recorded, screenshots, out, version)

@@ -21,16 +21,16 @@ def cell(char, fg, bg, bold):
     return tile
 
 
-def render(raw, window=False):
-    bar = 44 if window else 0
+def render(raw, version=None):
+    bar = 44 if version else 0
     image = Image.new("RGB", (130 * WIDTH + 2 * PAD, 29 * HEIGHT + 2 * PAD + bar), COLORS[17])
-    if window:
+    if version:
         draw = ImageDraw.Draw(image)
         draw.rectangle((0, 0, image.width, bar), fill="#202535")
         draw.line((0, bar, image.width, bar), fill="#354057")
         for x, color in zip((27, 52, 77), ("#ff6860", "#ffbf44", "#34c858")):
             draw.ellipse((x - 7, 15, x + 7, 29), fill=color)
-        draw.text((image.width // 2, bar // 2), "git-cage 0.3.2  ·  ~/cache",
+        draw.text((image.width // 2, bar // 2), f"git-{version}  ·  ~/cache",
                   anchor="mm", font=FONTS[0], fill=COLORS[7])
     fg, bg, bold = 16, 17, False
     for row, line in enumerate(raw.split("\n")):
@@ -68,7 +68,7 @@ def render(raw, window=False):
     return image
 
 
-def export(frames, shots, out):
+def export(frames, shots, out, version):
     images, delays = [], []
     previous = None
     for raw, ms in frames:
@@ -81,7 +81,7 @@ def export(frames, shots, out):
         for name, capture in shots.items():
             if raw == capture:
                 render(raw).save(out / f"{name}.png")
-        image = render(raw, window=True)
+        image = render(raw, version)
         images.append(image.quantize(colors=256, method=Image.Quantize.FASTOCTREE))
         delays.append(ms)
     images[0].save(out / "demo.gif", save_all=True, append_images=images[1:],

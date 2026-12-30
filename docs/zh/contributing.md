@@ -30,8 +30,8 @@ cargo test --locked --test run_wait_json run_wait_json_multi_agent_default_vs_re
 想亲手跑一个任务，可以在 `--` 后传入普通命令。确认输出里出现 `## cage/local-check/work` 后，再清理这个示例任务。
 
 ```sh
-cargo run --locked -- run --name local-check --wait --plain -- git status --short --branch
-cargo run --locked -- clean --id local-check
+cargo run --locked -- run -c local-check --wait --plain -- git status --short --branch
+cargo run --locked -- clean local-check
 ```
 
 ## 从哪里开始读代码
