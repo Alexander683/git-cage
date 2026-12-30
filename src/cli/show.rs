@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct TaskDetailJson {
     pub(crate) schema_version: u32,
     pub(crate) id: String,
+    pub(crate) primary_agent: Option<String>,
+    pub(crate) primary_session: String,
     pub(crate) agent: Option<String>,
     pub(crate) state: String,
     pub(crate) active: bool,
@@ -70,6 +72,18 @@ fn collect_change_stats(record: &worktree::WorktreeRecord) -> Result<ChangeStats
     })
 }
 
+fn format_primary_session(record: &worktree::WorktreeRecord) -> String {
+    if record.primary_agent().is_none() {
+        return "none".to_owned();
+    }
+    match record.primary_session() {
+        worktree::PrimarySession::Fresh => "fresh",
+        worktree::PrimarySession::Host => "host",
+        worktree::PrimarySession::Exact(_) => "exact",
+    }
+    .to_owned()
+}
+
 fn build_detail(
     record: &worktree::WorktreeRecord,
     active: bool,
@@ -82,6 +96,8 @@ fn build_detail(
     TaskDetailJson {
         schema_version: JSON_SCHEMA_VERSION,
         id: record.id.clone(),
+        primary_agent: record.primary_agent().map(str::to_owned),
+        primary_session: format_primary_session(record),
         agent: record.agent.clone(),
         state: format_task_state(record, active),
         active,
@@ -130,6 +146,18 @@ fn format_detail(detail: &TaskDetailJson) -> String {
         .map_or_else(|| "-".to_owned(), |secs| format!("{secs}s"));
     let rows = [
         ("ID", detail.id.clone()),
+        (
+            "Primary Agent",
+            optional_text(detail.primary_agent.as_deref()),
+        ),
+        (
+            "Session",
+            if detail.primary_session == "none" {
+                "-".to_owned()
+            } else {
+                detail.primary_session.clone()
+            },
+        ),
         ("Agent", optional_text(detail.agent.as_deref())),
         ("State", detail.state.clone()),
         ("Active", yes_no(detail.active).to_owned()),
@@ -276,6 +304,8 @@ mod tests {
         let value = serde_json::to_value(&detail)?;
         assert_eq!(value["schema_version"], JSON_SCHEMA_VERSION);
         assert_eq!(value["id"], "task-1");
+        assert_eq!(value["primary_agent"], "mock");
+        assert_eq!(value["primary_session"], "host");
         assert_eq!(value["agent"], "mock");
         assert_eq!(value["state"], "EXITED(0)");
         assert_eq!(value["active"], false);

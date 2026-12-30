@@ -87,12 +87,13 @@ fn reserved_device_name(id: &str) -> bool {
 
 pub fn sanitize_id(raw: &str) -> String {
     let id = filtered_id(raw);
+    let id = id.trim_start_matches('-').to_owned();
     if id.is_empty() {
         "task".into()
     } else if reserved_device_name(&id)
-        || raw
-            .split_once('.')
-            .is_some_and(|(stem, _)| reserved_device_name(&filtered_id(stem)))
+        || raw.split_once('.').is_some_and(|(stem, _)| {
+            reserved_device_name(filtered_id(stem).trim_start_matches('-'))
+        })
     {
         format!("task-{id}")
     } else {
@@ -101,16 +102,12 @@ pub fn sanitize_id(raw: &str) -> String {
 }
 
 pub(crate) fn validate_id(id: &str) -> Result<()> {
+    ensure!(
+        !id.starts_with('-'),
+        "Invalid cage task id {id:?}: task IDs cannot start with '-'"
+    );
     ensure!(sanitize_id(id) == id, "Invalid cage task id {id:?}");
     Ok(())
-}
-
-pub(crate) fn id_arg(id: &str) -> String {
-    if id.starts_with('-') {
-        format!("-- {id}")
-    } else {
-        id.into()
-    }
 }
 
 pub fn branch_name(id: &str) -> String {
@@ -628,7 +625,11 @@ fn matches_registration(ctx: &RepoContext, path: &Path) -> Result<bool> {
     }
     let pointer = fs::read_to_string(&backlink)
         .with_context(|| format!("Reading Git worktree backlink {}", backlink.display()))?;
-    Ok(canonicalize_path(&admin.join(pointer.trim_end_matches(['\r', '\n'])))? == marker)
+    let expected = canonicalize_path(&marker)?;
+    match canonicalize_path(&admin.join(pointer.trim_end_matches(['\r', '\n']))) {
+        Ok(actual) => Ok(actual == expected),
+        Err(_) => Ok(false),
+    }
 }
 
 fn inspect_clean_target(

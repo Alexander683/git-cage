@@ -26,15 +26,7 @@
 
 从 `HEAD` 或指定提交创建任务分支（`cage/<id>/work`）和工作树，按[仓库配置](configuration.md)准备文件，分配端口并保存为 `IDLE` 任务。此时不会启动助手或后台 Worker。任务 ID 已存在时会报错。
 
-请使用由小写 ASCII 字母、数字、短横线和下划线组成的非空 ID，避开 `con`、`nul` 等保留设备名。操作已有任务时请准确填写 ID，非法 ID 会被拒绝。若 ID 以短横线开头，请把选项写在前面，在 ID 前加 `--`。第二个分隔符可用于引入普通命令。若要给以短横线开头的任务指定助手，请先创建再启动，如下所示。`run -c -a ...` 省略位置参数 ID 时，`--` 之后的参数会直接传给宿主。
-
-```sh
-cage create -- -hint
-cage run -a codex -p "添加示例" --wait -- -hint
-cage run -p "覆盖边界情况" --wait -- -hint
-cage run --wait -- -hint -- git status
-cage clean --dry-run -- -hint
-```
+请使用由小写 ASCII 字母、数字、短横线和下划线组成的非空 ID，不能以短横线开头，并避开 `con`、`nul` 等保留设备名。操作已有任务时请准确填写 ID，非法 ID 会被拒绝。
 
 旧版元数据、工作树和 `cage/<id>` 分支仍可使用。详见[迁移对照表](../../CHANGELOG.md#breaking-changes-and-migration-from-v03x)。
 
@@ -67,7 +59,7 @@ cage run -c --wait --plain -- git status --short --branch
 ### 助手、提示词与独立运行
 
 - 助手必须使用 `-p` / `--prompt <text>` 或 `--prompt-file <path>` 提供非空提示词。两者都可以传入 `-` 从 stdin 读取 UTF-8 文本。stdin 与 `--ui` 互斥。
-- 显式指定 `-a` 时，`--` 之后的参数传给所选宿主 CLI。未指定 `-a` 时，`-- <command>...` 始终执行普通命令，即使任务已有主助手。普通命令无需提示词。
+- 显式指定 `-a`，或在已有已绑定任务上提供 `-p` / `--prompt-file` 时，`--` 之后的参数传给所选或主助手 CLI。未指定 `-a` 且不带提示词时，`-- <command>...` 执行普通命令，即使任务已有主助手。普通命令不接受提示词。
 - 任务绑定后，省略 `-a` 追问或显式指定相同助手都会按[适配器能力](adapters.md)恢复主会话。临时使用其他助手需要 `--one-shot`。
 - `cage run foo -a claude --one-shot -p "审查代码"` 会在**同一工作树**中另开会话。文件改动保留，任务显示本次执行的结果。普通续跑和工作台 `r` 仍然指向原主助手和主会话。
 - `--one-shot` 仅适用于已有任务和单个助手。未绑定任务需显式指定 `-a`，执行后仍未绑定。已绑定任务默认使用主助手，但只有精确绑定会话后，才能用同一助手进行独立审查。`--one-shot` 不能与普通命令或 `--create` 同用。
@@ -86,7 +78,7 @@ cage run -c --wait --plain -- git status --short --branch
 
 `cage stop foo bar` 会先向两个任务的运行或验收进程发送停止请求，再统一等待，整批最多等待 10 秒。Worker 通过各自的哨兵文件接收请求。已空闲的任务无需处理。若任务不存在或停止失败，其余目标仍会被处理，命令最终以非零状态退出。当前没有活动任务时，`stop --all` 成功退出。
 
-`stop`、`verify`、`wait` 和 `clean` 均要求提供一个或多个 ID，或显式指定 `--all`，两者互斥。重复 ID 只处理一次。非法 ID 会使整批选择被拒绝。若 ID 以短横线开头，请将全部选项写在 `--` 前面，如 `cage stop -- -foo bar`。
+`stop`、`verify`、`wait` 和 `clean` 均要求提供一个或多个 ID，或显式指定 `--all`，两者互斥。重复 ID 只处理一次。非法 ID 会使整批选择被拒绝。
 
 ## ui
 
@@ -110,7 +102,7 @@ cage run -c --wait --plain -- git status --short --branch
 
 `--json`
 
-显示单个任务的详细元数据与状态，包括实际持久化的 `sandbox_tier`（未记录沙箱级别时，例如旧版元数据，文本显示 `unknown`、JSON 返回 `null`）。绝不暴露 `verify_cmd`、提示词、环境变量或原始命令参数。
+显示单个任务的详细元数据与状态，包括 `primary_agent`、`primary_session`（`none`、`fresh`、`host` 或 `exact`）、当前或最近执行者 `agent`，以及实际持久化的 `sandbox_tier`（未记录沙箱级别时，例如旧版元数据，文本显示 `unknown`、JSON 返回 `null`）。绝不暴露 `verify_cmd`、原始会话 ID、提示词、环境变量或原始命令参数。
 
 ## diff
 

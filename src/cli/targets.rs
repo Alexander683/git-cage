@@ -5,7 +5,7 @@ use std::collections::HashSet;
 #[derive(Debug, clap::Args)]
 #[group(required = true, multiple = false)]
 pub(crate) struct Targets {
-    /// Task IDs from cage list. Put options first and use -- before a leading-dash ID.
+    /// Task IDs from cage list.
     #[arg(value_name = "ID")]
     pub ids: Vec<String>,
     /// Select all tasks present at the start of the command.

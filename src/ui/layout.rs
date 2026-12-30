@@ -158,11 +158,7 @@ fn terminal(frame: &mut Frame, area: Rect, state: &AppState, tasks: &[ManagedTas
             VerifyOutcome::Failed { exit_code, .. } => {
                 format!(" Verify FAILED (exit {exit_code}) · press v for log ").red()
             }
-            VerifyOutcome::Stale => format!(
-                " STALE - run cage verify {} ",
-                crate::git::worktree::id_arg(&task.id)
-            )
-            .yellow(),
+            VerifyOutcome::Stale => format!(" STALE - run cage verify {} ", task.id).yellow(),
             VerifyOutcome::Passed { summary } => format!(" Verify PASSED: {summary} ").green(),
             VerifyOutcome::Running | VerifyOutcome::Pending => " Verifying... ".yellow(),
         });

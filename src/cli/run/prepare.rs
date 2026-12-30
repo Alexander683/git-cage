@@ -20,14 +20,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) fn run_hint(id: &str, options: &str) -> String {
-    if id.starts_with('-') {
-        format!("cage run {options} -- {id}")
-    } else {
-        format!("cage run {id} {options}")
-    }
-}
-
 pub(super) fn resolve_base(ctx: &RepoContext, base: Option<&str>) -> Result<String> {
     let revision = format!("{}^{{commit}}", base.unwrap_or("HEAD"));
     git::run_git(
@@ -49,8 +41,7 @@ pub(super) fn allocate_task_ids(
         if let Some(raw) = name {
             let id = raw.to_owned();
             if existing.contains(&id) {
-                let arg = worktree::id_arg(&id);
-                bail!("Task '{id}' already exists. Use cage run {arg} -- git status to run in it.");
+                bail!("Task '{id}' already exists. Use cage run {id} -- git status to run in it.");
             }
             existing.insert(id.clone());
             return Ok(vec![id]);
@@ -139,10 +130,7 @@ pub(super) fn create_task_record(
     // both a new checkout and branch, so establish ownership before adding.
     if worktree::load_metadata(ctx, id)?.is_some() || worktree::existing_task_ids(ctx)?.contains(id)
     {
-        bail!(
-            "Task '{id}' already exists. Use cage run {} -- git status.",
-            worktree::id_arg(id)
-        );
+        bail!("Task '{id}' already exists. Use cage run {id} -- git status.");
     }
     let result = (|| -> Result<(WorktreeRecord, HydrationReport)> {
         let path = worktree::create_worktree(ctx, id, Some(base_commit))?;
@@ -304,12 +292,9 @@ mod tests {
         assert_eq!(ids[1], "foo-other");
         let error = allocate_task_ids(&mut existing, Some("foo"), &[]).unwrap_err();
         assert!(error.to_string().contains("cage run foo -- git status"));
-        existing.insert("-hint".to_owned());
         let dash_error = allocate_task_ids(&mut existing, Some("-hint"), &[]).unwrap_err();
         assert!(
-            dash_error
-                .to_string()
-                .contains("cage run -- -hint -- git status"),
+            dash_error.to_string().contains("cannot start with '-'"),
             "{dash_error}"
         );
         Ok(())

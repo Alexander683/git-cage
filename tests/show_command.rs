@@ -83,6 +83,8 @@ fn show_reports_real_fields_and_hides_verify_command() -> Result<()> {
     let value: Value = serde_json::from_str(&stdout).context("parse show json")?;
     assert_eq!(value["schema_version"], 1);
     assert_eq!(value["id"], "demo");
+    assert_eq!(value["primary_agent"], Value::Null);
+    assert_eq!(value["primary_session"], "none");
     assert_eq!(value["state"], "EXITED(0)");
     assert_eq!(value["active"], false);
     assert_eq!(value["exit_code"], 0);

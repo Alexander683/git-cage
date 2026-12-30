@@ -59,16 +59,15 @@ fn check_result(record: &mut WorktreeRecord, allow_failed: bool) -> Result<()> {
         };
         bail!("Task '{id}' {reason}. Review the changes before using --allow-failed");
     }
-    let target = super::id_arg(id);
     match record.last_verify {
         Some(VerifyOutcome::Stale) =>
-            bail!("Verification is STALE. Run cage verify {target} before accepting"),
+            bail!("Verification is STALE. Run cage verify {id} before accepting"),
         Some(VerifyOutcome::Running | VerifyOutcome::Pending) =>
-            bail!("Verification did not finish. Run cage verify {target} before accepting"),
+            bail!("Verification did not finish. Run cage verify {id} before accepting"),
         None if record.verify_cmd.is_some() && !agent_failed =>
-            bail!("Missing verification result. Run cage verify {target} before accepting"),
+            bail!("Missing verification result. Run cage verify {id} before accepting"),
         Some(VerifyOutcome::Failed { exit_code, .. }) if !allow_failed =>
-            bail!("Verification failed (exit {exit_code}). Run cage verify {target} or explicitly accept with --allow-failed"),
+            bail!("Verification failed (exit {exit_code}). Run cage verify {id} or explicitly accept with --allow-failed"),
         _ => Ok(()),
     }
 }

@@ -526,19 +526,22 @@ args = ["-c", 'printf "%s:%s" "{prompt}" "$CAGE_RACE_AGENT" > info.txt']
 }
 
 #[test]
-fn run_hint_handles_leading_dash_task_ids() -> Result<()> {
+fn run_hints_guide_duplicate_and_unbound_tasks_and_reject_leading_dash_ids() -> Result<()> {
     let repo = temp_repo()?;
     let ctx = git::discover(&repo.0)?;
 
-    repo.cage(&["create", "--", "-hint"])?;
+    let bad = repo.output(&["create", "--", "-hint"])?;
+    assert!(!bad.status.success(), "{bad:?}");
+    assert!(String::from_utf8(bad.stderr)?.contains("cannot start with '-'"));
+
+    repo.cage(&["create", "hint"])?;
 
     let dup = repo.output(&[
         "run",
         "-c",
+        "hint",
         "--wait",
         "--no-sandbox",
-        "--",
-        "-hint",
         "--",
         "git",
         "status",
@@ -547,25 +550,24 @@ fn run_hint_handles_leading_dash_task_ids() -> Result<()> {
     assert!(!dup.status.success(), "{dup:?}");
     let dup_err = String::from_utf8(dup.stderr)?;
     assert!(
-        dup_err.contains("already exists") && dup_err.contains("cage run -- -hint -- git status"),
+        dup_err.contains("already exists") && dup_err.contains("cage run hint -- git status"),
         "{dup_err}"
     );
 
-    let missing_agent = repo.output(&["run", "--wait", "--no-sandbox", "--", "-hint"])?;
+    let missing_agent = repo.output(&["run", "hint", "--wait", "--no-sandbox"])?;
     assert!(!missing_agent.status.success(), "{missing_agent:?}");
     let missing_err = String::from_utf8(missing_agent.stderr)?;
     assert!(
-        missing_err.contains(r#"cage run -a codex -p "..." -- -hint"#)
-            && missing_err.contains("cage run -- -hint -- git status"),
+        missing_err.contains(r#"cage run hint -a codex -p "...""#)
+            && missing_err.contains("cage run hint -- git status"),
         "{missing_err}"
     );
 
     let resumed = repo.output(&[
         "run",
+        "hint",
         "--wait",
         "--no-sandbox",
-        "--",
-        "-hint",
         "--",
         "git",
         "status",
@@ -574,7 +576,7 @@ fn run_hint_handles_leading_dash_task_ids() -> Result<()> {
     ensure!(resumed.status.success(), "{resumed:?}");
     let records = worktree::list_metadata(&ctx)?;
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].id, "-hint");
+    assert_eq!(records[0].id, "hint");
     assert_eq!(records[0].agent.as_deref(), Some("generic"));
     assert!(records[0].primary_agent().is_none());
     Ok(())

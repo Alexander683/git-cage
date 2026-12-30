@@ -46,10 +46,10 @@ pub(crate) enum Commands {
     },
     /// Run in an existing task, or create one with -c.
     ///
-    /// Without -a, a prompt continues the primary agent and -- starts a command.
-    /// With -a, arguments after -- go directly to that agent.
+    /// Without -a, a prompt uses the primary agent (forwarding arguments after --),
+    /// and -- without a prompt starts a generic command.
     #[command(
-        after_help = "Examples:\n  cage run -c parser -a codex -p 'Build the parser'\n  cage run parser -p 'Add tests'\n  cage run parser -- git status\n  cage run -p 'Continue' -- -leading-dash-id"
+        after_help = "Examples:\n  cage run -c parser -a codex -p 'Build the parser'\n  cage run parser -p 'Add tests'\n  cage run parser -p 'Continue' -- --json\n  cage run parser -- git status"
     )]
     Run(RunOptions),
     /// Check tasks in sequence using saved or configured checks. Any failure fails the command.
@@ -263,7 +263,7 @@ pub(crate) struct RunOptions {
     /// Enable agent auto-approval flags even without OS filesystem sandboxing.
     #[arg(help_heading = "Isolation", long)]
     unsafe_auto_approve: bool,
-    /// Command to execute, or extra host arguments when -a is explicit.
+    /// Command to execute, or extra host arguments forwarded to the agent.
     #[arg(last = true, value_name = "COMMAND")]
     passthrough: Vec<String>,
 }

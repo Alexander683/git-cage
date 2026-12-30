@@ -63,17 +63,29 @@ fn builtin_args(
 ) -> Vec<String> {
     let codex_command = args.first().is_some_and(|arg| arg == "exec")
         && matches!(prompt, "resume" | "fork" | "review" | "help");
-    args.extend_from_slice(tail);
+    let (tail_opts, tail_rest) = match tail.iter().position(|arg| arg == "--") {
+        Some(index) => (&tail[..index], &tail[index..]),
+        None => (tail, &[][..]),
+    };
+    args.extend_from_slice(tail_opts);
     if let Some(flag) = prompt_flag {
-        // Claude's -p enables print mode. Gemini and Aider take a flag value.
-        if flag != "-p" && prompt.starts_with('-') {
-            args.push(format!("{flag}={prompt}"));
+        // Claude's -p enables print mode (prompt stays positional).
+        // Gemini (--prompt) and Aider (--message) take a flag value before any --.
+        if flag != "-p" {
+            if prompt.starts_with('-') {
+                args.push(format!("{flag}={prompt}"));
+            } else {
+                args.push(flag.into());
+                args.push(prompt.into());
+            }
+            args.extend_from_slice(tail_rest);
             return args;
         }
         args.push(flag.into());
     }
+    args.extend_from_slice(tail_rest);
     // Positional prompt text must not select a host subcommand or session.
-    if (codex_command || prompt.starts_with('-')) && !tail.iter().any(|arg| arg == "--") {
+    if (codex_command || prompt.starts_with('-')) && tail_rest.is_empty() {
         args.push("--".into());
     }
     args.push(prompt.into());
@@ -725,6 +737,39 @@ mod tests {
             let spec = adapter.build_command(Some("--continue"), false, &[])?;
             assert_eq!(spec.args, expected, "{id}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn prompt_flags_stay_before_passthrough_double_dash() -> Result<()> {
+        let _repo = TempRepo::new()?;
+        let tail = ["--model".into(), "m".into(), "--".into(), "file.rs".into()];
+        assert_eq!(
+            ClaudeAdapter
+                .build_command(Some("Build"), false, &tail)?
+                .args,
+            ["--model", "m", "-p", "--", "file.rs", "Build"]
+        );
+        assert_eq!(
+            ClaudeAdapter
+                .build_command(Some("--continue"), false, &tail)?
+                .args,
+            ["--model", "m", "-p", "--", "file.rs", "--continue"]
+        );
+        assert_eq!(
+            GeminiAdapter
+                .build_command(Some("Build"), false, &tail)?
+                .args,
+            ["--model", "m", "--prompt", "Build", "--", "file.rs"]
+        );
+        assert_eq!(
+            AiderAdapter.build_command(Some("-fix"), false, &tail)?.args,
+            ["--model", "m", "--message=-fix", "--", "file.rs"]
+        );
+        assert_eq!(
+            CodexAdapter.build_command(Some("fork"), false, &tail)?.args,
+            ["exec", "--model", "m", "--", "file.rs", "fork"]
+        );
         Ok(())
     }
 

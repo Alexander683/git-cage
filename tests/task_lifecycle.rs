@@ -245,30 +245,54 @@ fn host_and_generic_passthrough_keep_old_option_names_and_use_the_same_tree() ->
     assert_eq!(record.primary_agent(), Some("probe"));
     let resumed = repo.cage(&["run", "foo", "--wait", "--plain", "-p", "next"])?;
     assert!(resumed.contains("'continue' '--input' 'next'"), "{resumed}");
+    let forwarded = repo.cage(&[
+        "run",
+        "foo",
+        "--wait",
+        "--plain",
+        "-p",
+        "with-args",
+        "--",
+        "--flag",
+        "val",
+    ])?;
+    assert!(
+        forwarded.contains("'continue' '--input' 'with-args' '--flag' 'val'"),
+        "{forwarded}"
+    );
     assert_eq!(worktree::list_metadata(&ctx)?.len(), 1);
     Ok(())
 }
 
 #[test]
-fn leading_dash_ids_work_with_prompt_followups_and_verification_hints() -> Result<()> {
+fn leading_dash_ids_and_prompt_on_generic_commands_are_rejected() -> Result<()> {
     let (repo, ctx) = fixture()?;
-    repo.cage(&["create", "--", "-dash"])?;
-    let first = repo.cage(&[
-        "run", "--wait", "--plain", "-a", "probe", "-p", "first", "--", "-dash",
-    ])?;
-    assert!(first.contains("'start' '--input' 'first'"), "{first}");
-    let continued = repo.cage(&["run", "--wait", "--plain", "-p", "again", "--", "-dash"])?;
-    assert!(
-        continued.contains("'continue' '--input' 'again'"),
-        "{continued}"
-    );
-    repo.cage(&["verify", "--cmd", "git status --short", "--", "-dash"])?;
-    let tree = ctx.worktrees_dir.join("-dash");
-    fs::write(tree.join("new.txt"), "updated")?;
-    rejected(&repo, &["accept", "--", "-dash"], "cage verify -- -dash")?;
-    repo.cage(&["verify", "--", "-dash"])?;
-    repo.cage(&["accept", "--", "-dash"])?;
-    assert_eq!(fs::read(repo.0.join("new.txt"))?, b"updated");
-    assert!(!tree.exists());
+    repo.cage(&["create", "foo"])?;
+    for args in [
+        &["create", "--", "-dash"][..],
+        &["create", "--", "--"],
+        &["show", "--", "-dash"],
+        &["clean", "--", "-dash"],
+    ] {
+        rejected(&repo, args, "cannot start with '-'")?;
+    }
+    rejected(
+        &repo,
+        &["run", "-c", "bar", "-p", "Build", "--", "--json"],
+        "-a/--agent",
+    )?;
+    rejected(
+        &repo,
+        &[
+            "run", "foo", "-a", "generic", "-p", "hi", "--", "git", "status",
+        ],
+        "Generic commands do not accept",
+    )?;
+    rejected(
+        &repo,
+        &["run", "foo", "-p", "hi", "--", "--json"],
+        "no primary agent",
+    )?;
+    assert_eq!(worktree::list_metadata(&ctx)?.len(), 1);
     Ok(())
 }

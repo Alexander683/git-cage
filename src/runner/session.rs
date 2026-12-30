@@ -108,10 +108,12 @@ impl Header {
             if line.is_empty() && matches!(self.stage, Stage::Banner) {
                 continue;
             }
-            if !matches!(self.kind, Capture::Codex) {
-                return self.event(line);
-            }
-            match self.codex_line(line) {
+            let step = if matches!(self.kind, Capture::Codex) {
+                self.codex_line(line)
+            } else {
+                self.event(line)
+            };
+            match step {
                 Parse::More => {}
                 done => return done,
             }
@@ -125,12 +127,16 @@ impl Header {
 
     fn codex_line(&mut self, line: &str) -> Parse {
         self.stage = match &self.stage {
-            Stage::Banner
+            Stage::Banner => {
                 if line
                     .strip_prefix("OpenAI Codex v")
-                    .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())) =>
-            {
-                Stage::Separator
+                    .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+                {
+                    Stage::Separator
+                } else {
+                    // Tolerate leading stderr notices within the bounded header budget.
+                    return Parse::More;
+                }
             }
             Stage::Separator if line == "--------" => Stage::Directory,
             Stage::Directory
@@ -144,20 +150,26 @@ impl Header {
                 let Some((field, value)) = line.split_once(':') else {
                     return Parse::Stop;
                 };
-                match field {
-                    "session id" if valid_id("codex", value.trim()) => {
+                if field == "session id" {
+                    if valid_id("codex", value.trim()) {
                         Stage::Closing(value.trim().into())
+                    } else {
+                        return Parse::Stop;
                     }
-                    "model"
-                    | "provider"
-                    | "approval"
-                    | "sandbox"
-                    | "reasoning effort"
-                    | "reasoning summaries" => Stage::Fields,
-                    _ => return Parse::Stop,
+                } else if is_header_key(field) {
+                    Stage::Fields
+                } else {
+                    return Parse::Stop;
                 }
             }
             Stage::Closing(id) if line == "--------" => return Parse::Found(id.clone()),
+            Stage::Closing(id)
+                if line
+                    .split_once(':')
+                    .is_some_and(|(field, _)| field != "session id" && is_header_key(field)) =>
+            {
+                Stage::Closing(id.clone())
+            }
             _ => return Parse::Stop,
         };
         Parse::More
@@ -171,8 +183,12 @@ impl Header {
             Capture::Dsh => ("dsh", "session", "sessionId"),
             Capture::OpenCode => ("opencode", "step_start", "sessionID"),
         };
+        // PTY merges stdout and stderr; skip non-JSON startup notices within the header cap.
+        if !line.starts_with('{') {
+            return Parse::More;
+        }
         let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
-            return Parse::Stop;
+            return Parse::More;
         };
         if event["type"] != kind || event["truncated"] == true {
             return Parse::Stop;
@@ -184,9 +200,23 @@ impl Header {
     }
 }
 
+fn is_header_key(field: &str) -> bool {
+    !field.is_empty()
+        && field.len() <= 32
+        && field.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b' ' | b'-' | b'_')
+        })
+}
+
 #[cfg(not(windows))]
 fn same_directory(cwd: &Path, value: &str) -> bool {
-    cwd == Path::new(value)
+    let value = Path::new(value);
+    cwd == value
+        || crate::git::canonicalize_path(cwd).ok().is_some_and(|left| {
+            crate::git::canonicalize_path(value)
+                .ok()
+                .is_some_and(|right| left == right)
+        })
 }
 
 #[cfg(windows)]
@@ -254,6 +284,20 @@ mod tests {
     }
 
     #[test]
+    fn codex_tolerates_startup_warnings_and_new_header_fields() -> Result<()> {
+        let repo = TempRepo::new()?;
+        let raw = format!(
+            "Warning: experimental feature enabled\r\nOpenAI Codex v0.200.0\r\n--------\r\nworkdir: {}\r\nmodel: test\r\nservice tier: fast\r\nsession id: {ID}\r\nfast mode: on\r\n--------\r\nuser\r\n",
+            repo.0.display()
+        );
+        let (sink, rx) = observe(&SessionPlan::Observe(Some(Capture::Codex)), &repo.0, None);
+        let mut sink = sink.context("missing sink")?;
+        sink.write_all(raw.as_bytes())?;
+        assert_eq!(rx.context("missing receiver")?.try_recv()?, ID);
+        Ok(())
+    }
+
+    #[test]
     fn malformed_or_excessive_initial_output_cannot_reopen_capture() -> Result<()> {
         let repo = TempRepo::new()?;
         let valid = banner(&repo.0, ID);
@@ -264,7 +308,6 @@ mod tests {
             valid.replace("workdir:", "provider:"),
             valid.replace("session id:", "other:"),
             valid.replace("--------", "user"),
-            format!("user\nsession id: {ID}\n"),
             "\n".repeat(HEADER_LINES),
             "a".repeat(HEADER_BYTES),
             format!("\x1b]0;{}\x07", "x".repeat(HEADER_BYTES)),
@@ -279,15 +322,22 @@ mod tests {
     }
 
     #[test]
-    fn json_capture_is_opt_in_and_only_reads_the_first_event() -> Result<()> {
+    fn json_capture_skips_stderr_noise_and_stops_on_first_json_event() -> Result<()> {
         let repo = TempRepo::new()?;
         let event = b"{\"type\":\"session\",\"sessionId\":\"session-one\"}\r\n";
         let (sink, rx) = observe(&SessionPlan::Independent, &repo.0, None);
         assert!(sink.is_none() && rx.is_none());
+
+        // Leading non-JSON stderr notices within the header budget should not abort capture.
+        let (sink, rx) = observe(&SessionPlan::Observe(Some(Capture::Dsh)), &repo.0, None);
+        let mut sink = sink.context("missing sink")?;
+        sink.write_all(b"Loaded cached credentials.\r\n(node:1) ExperimentalWarning\r\n")?;
+        sink.write_all(event)?;
+        assert_eq!(rx.context("missing receiver")?.try_recv()?, "session-one");
+
         for prefix in [
             "{\"type\":\"text\"}\n",
             "{\"type\":\"session\",\"sessionId\":\"wrong\",\"truncated\":true}\n",
-            "other output\n",
         ] {
             let (sink, rx) = observe(&SessionPlan::Observe(Some(Capture::Dsh)), &repo.0, None);
             let mut sink = sink.context("missing sink")?;

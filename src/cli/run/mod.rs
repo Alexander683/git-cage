@@ -81,21 +81,7 @@ struct ResolvedAgent {
 
 impl RunOptions {
     fn validate(&mut self) -> Result<()> {
-        // Clap reserves everything after -- for the command. With no positional
-        // ID, "-- -id [-- command ...]" escapes a leading dash. For auto-named
-        // agent creation, all trailing arguments still belong to the host.
-        if self.id.is_none()
-            && (!self.create || self.agent.is_empty())
-            && self
-                .passthrough
-                .first()
-                .is_some_and(|id| id.starts_with('-'))
-            && (self.passthrough.len() == 1 || self.passthrough[1] == "--")
-        {
-            let mut args = std::mem::take(&mut self.passthrough).into_iter();
-            self.id = args.next();
-            self.passthrough = args.skip(1).collect();
-        }
+        let has_prompt = self.prompt.is_some() || self.prompt_file.is_some();
         if let Some(id) = &self.id {
             worktree::validate_id(id)?;
         } else if !self.create {
@@ -107,14 +93,20 @@ impl RunOptions {
         if self.agent.iter().any(|name| name.trim().is_empty()) {
             bail!("Specify at least one non-empty agent via -a/--agent");
         }
-        if self.one_shot
-            && (self.agent.iter().any(|a| a == "generic")
-                || (self.agent.is_empty() && !self.passthrough.is_empty()))
-        {
-            bail!("--one-shot requires an agent and cannot be used with a generic command");
+        if self.agent.iter().any(|a| a == "generic") && has_prompt {
+            bail!("Generic commands do not accept -p/--prompt or --prompt-file");
         }
         if self.create && self.agent.is_empty() && self.passthrough.is_empty() {
             bail!("Specify -a/--agent or use -- <cmd...>. For example, cage run -c -- git status.");
+        }
+        if self.create && self.agent.is_empty() && has_prompt {
+            bail!("Specify -a/--agent to run a prompt, or omit -p/--prompt-file to run a generic command after --");
+        }
+        if self.one_shot
+            && (self.agent.iter().any(|a| a == "generic")
+                || (self.agent.is_empty() && !has_prompt && !self.passthrough.is_empty()))
+        {
+            bail!("--one-shot requires an agent and cannot be used with a generic command");
         }
         Ok(())
     }
@@ -515,17 +507,21 @@ impl<'a> PreparedLaunch<'a> {
 fn select_execution<'a>(
     record: &'a WorktreeRecord,
     request: &'a RunOptions,
+    has_prompt: bool,
 ) -> Result<(&'a str, RunMode<'a>)> {
     use worktree::PrimarySession;
     let primary = record.primary_agent();
     let explicit = request.agent.first().map(String::as_str);
-    if explicit == Some("generic") || (explicit.is_none() && !request.passthrough.is_empty()) {
+    if explicit == Some("generic")
+        || (explicit.is_none() && !has_prompt && !request.passthrough.is_empty())
+    {
         return Ok(("generic", RunMode::Independent));
     }
     let id = &record.id;
     let Some(agent) = explicit.or(primary) else {
-        let example = prepare::run_hint(id, r#"-a codex -p "...""#);
-        bail!("Task '{id}' has no primary agent. Specify -a/--agent, e.g. {example}, or run cage run {} -- git status.", worktree::id_arg(id));
+        bail!(
+            "Task '{id}' has no primary agent. Specify -a/--agent, e.g. cage run {id} -a codex -p \"...\", or run cage run {id} -- git status."
+        );
     };
     if request.one_shot {
         if primary == Some(agent) && !matches!(record.primary_session(), PrimarySession::Exact(_)) {
@@ -535,8 +531,9 @@ fn select_execution<'a>(
     }
     if let Some(owner) = primary {
         if owner != agent {
-            let example = prepare::run_hint(id, &format!(r#"--one-shot -a {agent} -p "...""#));
-            bail!("Task '{id}' is bound to '{owner}'. For an independent review use {example}.");
+            bail!(
+                "Task '{id}' is bound to '{owner}'. For an independent review use cage run {id} --one-shot -a {agent} -p \"...\"."
+            );
         }
     }
     let mode = match record.primary_session() {
@@ -568,16 +565,12 @@ fn dispatch_resume_with_shutdown(
 ) -> Result<LaunchedTask> {
     check_shutdown(shutdown)?;
     worktree::validate_id(id)?;
-    worktree::load_metadata(ctx, id)?.with_context(|| {
-        format!(
-            "Unknown task '{id}'. Create it with cage create {}.",
-            worktree::id_arg(id)
-        )
-    })?;
+    worktree::load_metadata(ctx, id)?
+        .with_context(|| format!("Unknown task '{id}'. Create it with cage create {id}."))?;
     let lease = worktree::acquire_launch_lease(ctx, id)?;
     let mut record = worktree::load_resume_record(ctx, id)?;
     let disabled = request.no_sandbox || config.sandbox.disable;
-    let (agent, mode) = select_execution(&record, request)?;
+    let (agent, mode) = select_execution(&record, request, prompt.is_some())?;
     let mut policy = AdapterPolicy::new(config, request, prompt);
     let resolved = prepare_adapter_command(&mut policy, Some(agent), mode)?;
 

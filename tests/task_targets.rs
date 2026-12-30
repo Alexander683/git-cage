@@ -40,6 +40,8 @@ fn target_lists_are_required_exclusive_and_never_sanitized() -> Result<()> {
             vec![command, "../alpha"],
             vec![command, "Alpha"],
             vec![command, "alpha!"],
+            vec![command, "--", "-alpha"],
+            vec![command, "--", "--"],
         ] {
             let result = repo.output(&args)?;
             assert!(!result.status.success(), "{args:?}");
@@ -62,19 +64,19 @@ fn target_lists_are_required_exclusive_and_never_sanitized() -> Result<()> {
 
 #[test]
 fn stop_publishes_all_requests_before_waiting_and_reports_errors() -> Result<()> {
-    let (repo, ctx) = fixture(&["one", "-two", "idle", "untouched"])?;
+    let (repo, ctx) = fixture(&["one", "two", "idle", "untouched"])?;
     let first = acquire_task_lease(&ctx, "one")?;
-    let second = acquire_task_lease(&ctx, "-two")?;
+    let second = acquire_task_lease(&ctx, "two")?;
     let _other = acquire_task_lease(&ctx, "untouched")?;
     let child = Command::new(CAGE)
         .current_dir(&repo.0)
-        .args(["stop", "--", "one", "missing", "one", "idle", "-two"])
+        .args(["stop", "one", "missing", "one", "idle", "two"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     // Neither simulated worker exits until both have received a request.
     let sent = polling::wait_until(Duration::from_secs(5), || {
-        Ok(stop_sentinel_exists(&ctx, "one") && stop_sentinel_exists(&ctx, "-two"))
+        Ok(stop_sentinel_exists(&ctx, "one") && stop_sentinel_exists(&ctx, "two"))
     });
     drop((first, second));
     let output = child.wait_with_output()?;
@@ -84,7 +86,7 @@ fn stop_publishes_all_requests_before_waiting_and_reports_errors() -> Result<()>
     assert!(!stop_sentinel_exists(&ctx, "idle"));
     let text = String::from_utf8(output.stdout)?;
     assert_eq!(text.matches("Stopped one").count(), 1, "{text}");
-    assert!(text.contains("Stopped -two"), "{text}");
+    assert!(text.contains("Stopped two"), "{text}");
     assert!(text.contains("'idle' is not running"), "{text}");
     assert!(String::from_utf8(output.stderr)?.contains("Unknown task 'missing'"));
     Ok(())
@@ -92,9 +94,9 @@ fn stop_publishes_all_requests_before_waiting_and_reports_errors() -> Result<()>
 
 #[test]
 fn verify_continues_past_active_missing_and_failed_targets() -> Result<()> {
-    let (repo, ctx) = fixture(&["active", "fails", "-ok", "untouched"])?;
+    let (repo, ctx) = fixture(&["active", "fails", "ok", "untouched"])?;
     let _lease = acquire_task_lease(&ctx, "active")?;
-    let mut task = load_metadata(&ctx, "-ok")?.context("missing task")?;
+    let mut task = load_metadata(&ctx, "ok")?.context("missing task")?;
     task.primary = PrimaryBinding::Agent {
         name: "codex".to_owned(),
         session: PrimarySession::Exact("019c87e1-8012-7934-b76d-d9dc3429ea3a".into()),
@@ -109,13 +111,12 @@ fn verify_continues_past_active_missing_and_failed_targets() -> Result<()> {
         check,
         "--verify-timeout",
         "17",
-        "--",
         "active",
         "missing",
         "fails",
         "fails",
-        "-ok",
-        "-ok",
+        "ok",
+        "ok",
     ])?;
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr)?;
@@ -124,12 +125,10 @@ fn verify_continues_past_active_missing_and_failed_targets() -> Result<()> {
     assert_eq!(stderr.matches("fails FAIL").count(), 1, "{stderr}");
     assert!(stderr.contains("failed for 3 task(s)"), "{stderr}");
     assert_eq!(
-        String::from_utf8(output.stdout)?
-            .matches("-ok PASS")
-            .count(),
+        String::from_utf8(output.stdout)?.matches("ok PASS").count(),
         1
     );
-    let updated = load_metadata(&ctx, "-ok")?.context("missing task")?;
+    let updated = load_metadata(&ctx, "ok")?.context("missing task")?;
     assert_eq!(updated.primary, task.primary);
     assert_eq!(updated.agent, task.agent);
     assert_eq!(updated.verify_cmd.as_deref(), Some(check));
@@ -156,7 +155,9 @@ fn a_damaged_record_does_not_hide_healthy_tasks_from_all() -> Result<()> {
     assert!(String::from_utf8(result.stderr)?.contains("broken"));
     assert!(String::from_utf8(result.stdout)?.contains("healthy PASS"));
     assert_eq!(fs::read(&metadata)?, b"{");
-    assert!(repo.cage(&["stop", "--all"])?.contains("No active tasks"));
+    let stop_all = repo.cage(&["stop", "--all"])?;
+    assert!(stop_all.contains("No active tasks"), "{stop_all}");
+    assert!(!stop_all.contains("is not running"), "{stop_all}");
     repo.cage(&["clean", "--all"])?;
     assert!(list_metadata(&ctx)?.is_empty());
     Ok(())
@@ -164,8 +165,8 @@ fn a_damaged_record_does_not_hide_healthy_tasks_from_all() -> Result<()> {
 
 #[test]
 fn clean_selected_preflights_all_targets_and_preserves_unselected_resources() -> Result<()> {
-    let (repo, ctx) = fixture(&["-a", "b", "untouched"])?;
-    let a = ctx.worktrees_dir.join("-a");
+    let (repo, ctx) = fixture(&["a", "b", "untouched"])?;
+    let a = ctx.worktrees_dir.join("a");
     let b = ctx.worktrees_dir.join("b");
     let other = ctx.worktrees_dir.join("untouched");
     let metadata = load_metadata(&ctx, "untouched")?;
@@ -175,25 +176,18 @@ fn clean_selected_preflights_all_targets_and_preserves_unselected_resources() ->
     open_log_writer(&ctx, "untouched", 128, false)?.write_all(b"keep")?;
     let _other_lease = acquire_task_lease(&ctx, "untouched")?;
     fs::write(b.join("draft"), b"keep")?;
-    let preview: serde_json::Value = serde_json::from_str(&repo.cage(&[
-        "clean",
-        "--dry-run",
-        "--json",
-        "--",
-        "b",
-        "-a",
-        "b",
-    ])?)?;
+    let preview: serde_json::Value =
+        serde_json::from_str(&repo.cage(&["clean", "--dry-run", "--json", "b", "a", "b"])?)?;
     let items = preview["items"].as_array().context("items")?;
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["id"], "-a");
+    assert_eq!(items[0]["id"], "a");
     assert_eq!(items[0]["would_remove"], true);
     assert_eq!(items[1]["id"], "b");
     assert_eq!(items[1]["would_remove"], false);
-    assert!(!repo.output(&["clean", "--", "-a", "b"])?.status.success());
+    assert!(!repo.output(&["clean", "a", "b"])?.status.success());
     assert!(a.is_dir());
     let lease = acquire_task_lease(&ctx, "b")?;
-    let args = ["clean", "--force", "--", "b", "-a", "-a"];
+    let args = ["clean", "--force", "b", "a", "a"];
     let busy = repo.output(&args)?;
     assert!(!busy.status.success());
     assert!(String::from_utf8(busy.stderr)?.contains("currently active"));

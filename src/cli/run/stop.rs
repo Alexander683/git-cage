@@ -59,8 +59,10 @@ pub(in crate::cli) fn stop_tasks(ctx: &RepoContext, targets: Targets) -> Result<
     for id in &report.stopped {
         println!("Stopped {id}");
     }
-    for id in &report.idle {
-        println!("Task '{id}' is not running.");
+    if !all {
+        for id in &report.idle {
+            println!("Task '{id}' is not running.");
+        }
     }
     if all || ids.len() > 1 {
         if report.stopped.is_empty() && report.failures.is_empty() {

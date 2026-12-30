@@ -31,7 +31,7 @@
   - 内置适配器包括 `codex`、`claude`、`aider`、`dsh`、`gemini`、`opencode`，以及自定义适配器均仅支持非交互模式，**必须提供非空 prompt**；必须始终保留 `--` 通用命令透传（`GenericAdapter`，不受 prompt 与自动批准守卫限制）。
 - **任务与会话契约**
   - `WorktreeMetadata.agent` 表示当前或最近执行者。`WorktreeRecord.primary` 保存唯一主绑定，旧记录缺字段时按 `PrimaryBinding::Legacy` 解读，执行前先固定原绑定。`PrimarySession` 区分尚未建立、宿主管理、已知精确 ID。CLI 与 TUI `r` 共用相同的执行选择和恢复策略。
-  - 未指定 `-a` 时 `--` 后的命令使用 GenericAdapter，显式 `-a` 时透传给所选 Agent。普通命令及 `--one-shot` 只更新执行结果，保留主绑定和同一工作树的修改。已有主 Agent 但没有精确 ID 时，拒绝同 Agent 的独立执行。精确恢复失败时不得切换至最近会话。
+  - 未指定 `-a` 且不带 `-p`/`--prompt-file` 时，`--` 后的命令使用 GenericAdapter；提供 `-p`/`--prompt-file` 时默认路由至主 Agent（并将 `--` 后参数透传给宿主 CLI），显式 `-a` 时透传给所选 Agent。普通命令及 `--one-shot` 只更新执行结果，保留主绑定和同一工作树的修改。已有主 Agent 但没有精确 ID 时，拒绝同 Agent 的独立执行。精确恢复失败时不得切换至最近会话。
   - Codex 校验启动头、工作目录和 UUID，Claude 首次指定 UUID 并在成功退出后确认。用户显式启用宿主事件输出时，可从 Codex、DSH、Gemini 或 OpenCode 的首个事件识别 ID。禁止扫描历史会话文件或数据库。`WorkerJob.session` 传递计划，Worker 在任务租约内持久化绑定。
 - **沙箱抽象（`src/sandbox/mod.rs`）：**
   - `enum SandboxTier { OsFilesystem, ProcessTreeOnly, Disabled }`
@@ -55,7 +55,7 @@
   - `--verify` 在 `verify.sandbox = true`（默认）且宿主处于 `OS Filesystem` 层级时同样施加 OS 写围栏（仅放行 worktree、私有 `.cage/tmp/<id>`、`verify.extra_rw_paths` 与标准工具链缓存目录），可用 `--unsafe-verify` 显式关闭。
   - 新建任务分支为 `cage/<id>/work`，同时向后兼容识别、续跑、合并与清理历史 `cage/<id>` 分支。
   - `accept_worktree(ctx, id, squash, keep)` 持有仓库级 `.cage/accept.lock` 与目标任务的 `TaskLease`，只采纳并默认清理目标任务。`clean` 必须显式指定 ID 或 `--all`。批量删除按 ID 排序获取全部目标租约并统一预检，`--force` 不可绕过活动任务保护，`--dry-run` 仅读取并预览。
-  - `stop` 在生命周期锁内向全部目标发布请求，再共用一次有界等待。`verify` 逐任务检查并汇总失败，收到中断后停止后续验收。前导短横线 ID 的选项须放在 `--` 之前，例如 `cage run -p "Continue" -- -foo` 和 `cage clean --dry-run -- -foo`。
+  - `stop` 在生命周期锁内向全部目标发布请求，再共用一次有界等待。`verify` 逐任务检查并汇总失败，收到中断后停止后续验收。任务 ID 严禁以 `-` 开头。
 - **终端安全退出：** 进入 TUI 前必须安装 `std::panic::set_hook` 与 RAII 终端守卫，保证正常退出、`Ctrl+C` 或 Panic 时都会退出 Alternate Screen、恢复 Raw Mode 与光标；退出 `cage ui` 不得终止独立后台运行的 `__worker` 进程。
 
 ## 5. 编码风格

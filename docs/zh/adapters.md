@@ -31,11 +31,9 @@ cage run -c docs -a gemini -p "更新 API 文档" --wait -- --output-format stre
 cage run -c parser -a opencode -p "优化解析器" --wait -- --format json
 ```
 
-宿主启动时需先输出可识别的事件。前置警告、格式变化或事件截断都可能导致无法获取 ID。上表最后一列说明了成功执行后未获得 ID 时的续跑方式。
+宿主需要在启动头部输出可识别的事件（有界头部预算内的前置非 JSON stderr 提示会被跳过）。格式变化或事件截断仍可能导致无法获取 ID。上表最后一列说明了成功执行后未获得 ID 时的续跑方式。
 
-请把 `-a` 和 Cage 选项写在 `--` 前面。分隔符之后的参数控制宿主输出，日志保留宿主原始格式。Cage 自己的 `--json` 只控制启动信息或结果汇总格式，不会要求宿主输出事件流。
-
-Cage 会拒绝覆盖会话选择的宿主参数，例如 Codex 的 `fork` 和 Gemini 的 `--session-file`。Codex 使用 `--last` 续跑时只查找当前工作树的会话，不能同时指定 `--all`。如需查看宿主版本且不绑定会话，可执行普通命令 `cage run foo -- claude --version`。
+请把 `-a` 和 Cage 选项写在 `--` 前面。分隔符之后的参数原样透传给宿主 CLI，日志保留宿主原始格式。Cage 自己的 `--json` 只控制启动信息或结果汇总格式，不会要求宿主输出事件流。如需查看宿主版本且不绑定会话，可执行普通命令 `cage run foo -- claude --version`。
 
 如果任务尚未精确绑定、但你已有明确的宿主会话，可以在带提示词的命令中使用 `-a dsh -- --session-id <id>`、`-a gemini -- --resume <uuid>` 或 `-a opencode -- --session <id>`。助手成功退出后会确认该 ID。已绑定的 ID 不能被替换，这几种宿主也不能在 `--one-shot` 中指定已有会话。
 

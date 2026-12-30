@@ -45,8 +45,7 @@ fn try_lock_task(file: &File, id: &str) -> Result<bool> {
 }
 
 fn active_task_error(id: &str) -> anyhow::Error {
-    let arg = super::id_arg(id);
-    anyhow::anyhow!("Task '{id}' is currently active (running or verifying) in another cage process. Run cage stop {arg} first")
+    anyhow::anyhow!("Task '{id}' is currently active (running or verifying) in another cage process. Run cage stop {id} first")
 }
 
 fn try_acquire_task_lease(ctx: &RepoContext, id: &str) -> Result<Option<TaskLease>> {

@@ -127,67 +127,13 @@ pub(crate) fn valid_id(agent: &str, id: &str) -> bool {
     }
 }
 
-fn host_session<'a>(
-    agent: &str,
-    args: &'a [String],
-    positional: &[String],
-) -> Result<Option<&'a str>> {
-    let reserved: &[&str] = match agent {
-        "codex" => &["--last", "resume", "fork", "--ephemeral"],
-        "claude" => &[
-            "--session-id",
-            "--resume",
-            "-r",
-            "--continue",
-            "-c",
-            "--fork-session",
-            "--from-pr",
-            "--teleport",
-            "--no-session-persistence",
-        ],
-        "gemini" => &[
-            "--session-id",
-            "--session-file",
-            "--sessionId",
-            "--sessionFile",
-        ],
-        "opencode" => &["--continue", "-c", "--fork"],
-        "aider" => &["--restore-chat-history"],
-        _ => &[],
-    };
-    // An attached selector must not override an exact resume or a one-shot run.
-    let short = match agent {
-        "claude" | "gemini" => Some("-r"),
-        "opencode" => Some("-s"),
-        _ => None,
-    };
-    for arg in args {
-        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
-        if let Some(flag) = short {
-            ensure!(
-                name == flag || !name.starts_with(flag),
-                "Cage manages the {agent} session. Remove the attached {flag} option."
-            );
-        }
-        ensure!(
-            !reserved.contains(&name),
-            "Cage manages the {agent} session. Remove the host option {name}."
-        );
-    }
+fn explicit_session<'a>(agent: &str, args: &'a [String]) -> Result<Option<&'a str>> {
     let flags: &[&str] = match agent {
         "dsh" => &["--session-id"],
         "gemini" => &["--resume", "-r"],
         "opencode" => &["--session", "-s"],
         _ => return Ok(None),
     };
-    // Never confirm a positional token as an explicit session selector.
-    for arg in positional {
-        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
-        ensure!(
-            !flags.contains(&name),
-            "Put {name} before the {agent} option terminator --"
-        );
-    }
     let explicit = option(args, flags)?;
     if let Some(id) = explicit {
         ensure!(valid_id(agent, id), "Invalid {agent} session ID");
@@ -208,13 +154,12 @@ pub(crate) fn prepare(
     if agent == "generic" {
         return Ok((build()?, SessionPlan::Independent));
     }
-    let (options, positional) =
-        args.split_at(args.iter().position(|a| a == "--").unwrap_or(args.len()));
+    let (options, _) = args.split_at(args.iter().position(|a| a == "--").unwrap_or(args.len()));
     // A custom adapter may shadow a built-in name. Its argument grammar is opaque.
     let explicit = if custom {
         None
     } else {
-        host_session(agent, options, positional)?
+        explicit_session(agent, options)?
     };
     if mode == RunMode::Independent {
         ensure!(
@@ -244,12 +189,6 @@ pub(crate) fn prepare(
             _ => bail!("Adapter '{agent}' does not support exact session recovery"),
         };
         return Ok((spec, SessionPlan::Continue));
-    }
-    if !custom && agent == "codex" && mode == RunMode::Resume(None) {
-        ensure!(
-            !options.iter().any(|arg| arg == "--all"),
-            "Remove --all to keep Codex --last scoped to this task's worktree"
-        );
     }
     // Help/version can exit successfully without creating the requested
     // session. Never pin a generated UUID on the strength of that exit code.

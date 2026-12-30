@@ -26,15 +26,7 @@ Prepare `.cage/`. With `--write-config`, creates a default `.cage.toml` if absen
 
 Create a task branch (`cage/<id>/work`) and worktree from `HEAD` or the given revision, prepare [configured files](configuration.md), allocate a port and save an `IDLE` task. No agent or background worker starts. A duplicate ID fails.
 
-Use a nonempty ID of lowercase ASCII letters, digits, hyphens and underscores. Avoid reserved device names such as `con` and `nul`. Supply exact IDs for existing tasks. Cage rejects invalid IDs instead of rewriting them. For a leading hyphen, put options first and use `--` before the ID. A second separator can introduce a command. For an agent task with a leading hyphen, use the two-step form below. On `run -c -a ...` without a positional ID, `--` starts host arguments.
-
-```sh
-cage create -- -hint
-cage run -a codex -p "Add examples" --wait -- -hint
-cage run -p "Cover edge cases" --wait -- -hint
-cage run --wait -- -hint -- git status
-cage clean --dry-run -- -hint
-```
+Use a nonempty ID of lowercase ASCII letters, digits, hyphens and underscores, without a leading hyphen. Avoid reserved device names such as `con` and `nul`. Supply exact IDs for existing tasks. Cage rejects invalid IDs instead of rewriting them.
 
 Existing metadata, worktrees and legacy `cage/<id>` branches remain supported. See the [migration table](../../CHANGELOG.md#breaking-changes-and-migration-from-v03x).
 
@@ -67,7 +59,7 @@ The first two examples create `ttl-codex`, `ttl-claude` and `parser-codex-1`, `p
 ### Agents, prompts and independent runs
 
 - Give agents a nonempty `-p` / `--prompt <text>` or `--prompt-file <path>`. Pass `-` to either to read UTF-8 from stdin. Stdin conflicts with `--ui`.
-- With an explicit `-a`, arguments after `--` go to the selected host CLI. Without `-a`, `-- <command>...` runs a generic command even on a bound task. Generic commands need no prompt.
+- With `-a` — or on an existing bound task with `-p` / `--prompt-file` — arguments after `--` go to the selected or primary host CLI. Without `-a` and without a prompt, `-- <command>...` runs a generic command even on a bound task. Generic commands do not accept prompts.
 - Once bound, omitting `-a` on a follow-up or naming the same agent resumes the primary session according to [adapter support](adapters.md). Switching agents requires `--one-shot`.
 - `cage run foo -a claude --one-shot -p "Review"` starts a separate conversation **in the same worktree**. Edits persist and the latest execution result updates. Normal runs and dashboard `r` still target the original agent and session.
 - `--one-shot` requires an existing task and one agent. On an unbound task specify `-a` and the task stays unbound. On a bound task the primary agent is the default, but same-agent reviews require an exact session binding. Generic commands and `--create` cannot be combined with `--one-shot`.
@@ -86,7 +78,7 @@ The first two examples create `ttl-codex`, `ttl-claude` and `parser-codex-1`, `p
 
 `cage stop foo bar` requests cancellation for both runs or checks before waiting up to ten seconds for the whole batch. Workers receive stop requests through per-task sentinel files. Already idle tasks need no action. A missing task or failed stop results in a nonzero exit while the other selected tasks are still processed. `stop --all` succeeds if nothing is running.
 
-For `stop`, `verify`, `wait` and `clean`, give one or more IDs **or** `--all`. Duplicate IDs count once. An invalid ID rejects the selection. Put all options before `--` for IDs that start with a hyphen, as in `cage stop -- -foo bar`.
+For `stop`, `verify`, `wait` and `clean`, give one or more IDs **or** `--all`. Duplicate IDs count once. An invalid ID rejects the selection.
 
 ## ui
 
@@ -110,7 +102,7 @@ Show task IDs, current or last agents, state (`ACTIVE`, `VERIFYING`, `EXITED(cod
 
 `--json`
 
-Show detailed metadata and status for one task, including the real persisted `sandbox_tier` (or `unknown` in text / `null` in JSON when no tier was recorded, such as legacy records). Never exposes `verify_cmd`, prompts, environment variables, or raw command arguments.
+Show detailed metadata and status for one task, including `primary_agent`, `primary_session` (`none`, `fresh`, `host`, or `exact`), current/last `agent`, and the real persisted `sandbox_tier` (or `unknown` in text / `null` in JSON when no tier was recorded, such as legacy records). Never exposes `verify_cmd`, raw session IDs, prompts, environment variables, or raw command arguments.
 
 ## diff
 

@@ -149,6 +149,12 @@ fn codex_binding_survives_independent_runs_failures_and_stop_without_logs() -> R
     assert_eq!(summary["tasks"][0]["agent"], "claude");
     assert_eq!(f.record("core")?.agent.as_deref(), Some("claude"));
     assert_eq!(f.record("core")?.primary, binding);
+    let shown = f.invoke(&["show", "core", "--json"], true)?;
+    let detail: serde_json::Value = serde_json::from_str(&shown)?;
+    assert_eq!(detail["primary_agent"], "codex");
+    assert_eq!(detail["primary_session"], "exact");
+    assert_eq!(detail["agent"], "claude");
+    assert!(!shown.contains(ID), "show must not expose raw session ID");
     assert!(!f
         .args("core")?
         .iter()
@@ -188,14 +194,44 @@ fn codex_binding_survives_independent_runs_failures_and_stop_without_logs() -> R
 }
 
 #[test]
-fn host_arguments_cannot_override_independent_or_scoped_session_selection() -> Result<()> {
+fn prompt_with_passthrough_defaults_to_primary_and_host_args_stay_flexible() -> Result<()> {
     let f = Fixture::new(false)?;
     f.run("primary", &["-c", "-a", "codex", "-p", "start"])?;
-    let before = f.record("primary")?;
+
+    // Omitting -a with -p and -- forwards host arguments to the primary agent.
+    let forwarded = f.run("primary", &["-p", "follow", "--", "--profile", "fork"])?;
+    assert_eq!(forwarded[..3], ["exec", "resume", ID]);
+    assert!(
+        forwarded
+            .windows(2)
+            .any(|pair| pair == ["--profile", "fork"]),
+        "{forwarded:?}"
+    );
+
+    // Same for --one-shot without -a when the primary session is exact.
+    let review = f.run(
+        "primary",
+        &["--one-shot", "-p", "review", "--", "--profile", "resume"],
+    )?;
+    assert_eq!(review[0], "exec");
+    assert!(!review.iter().any(|v| v == ID));
+    assert!(
+        review
+            .windows(2)
+            .any(|pair| pair == ["--profile", "resume"]),
+        "{review:?}"
+    );
+
+    // Without a primary agent, -p with -- prompts the user to pick -a.
+    f.repo.cage(&["create", "unbound"])?;
+    let err = f.invoke(&["run", "unbound", "-p", "go", "--", "--json"], false)?;
+    assert!(err.contains("no primary agent"), "{err}");
+
+    // Explicit host session selectors on --one-shot are still rejected for dsh/gemini/opencode.
     for (agent, selector) in [
-        ("codex", &["fork", ID][..]),
-        ("gemini", &["--session-file", "other.json"]),
-        ("claude", &["--from-pr=123"]),
+        ("dsh", &["--session-id", "other"][..]),
+        ("gemini", &["--resume", ID]),
+        ("opencode", &["--session", "ses_other"]),
     ] {
         let mut args = vec![
             "run",
@@ -209,44 +245,25 @@ fn host_arguments_cannot_override_independent_or_scoped_session_selection() -> R
             "--",
         ];
         args.extend_from_slice(selector);
-        assert!(f.invoke(&args, false)?.contains("Cage manages"));
+        assert!(f.invoke(&args, false)?.contains("--one-shot"));
     }
-    assert_eq!(f.record("primary")?, before);
 
-    f.run("fallback", &["-c", "-a", "codex", "-p", "silent"])?;
-    let error = f.invoke(
+    // Tokens after a second -- are positional and are not parsed as explicit session IDs.
+    f.run(
+        "hidden",
         &[
-            "run", "fallback", "-a", "codex", "-p", "go", "--wait", "--", "--all",
-        ],
-        false,
-    )?;
-    assert!(error.contains("--all"), "{error}");
-    assert_eq!(
-        f.record("fallback")?.primary_session(),
-        &PrimarySession::Host
-    );
-
-    // The second delimiter ends host options. A positional string must never
-    // be recorded as the identity of a resumed conversation.
-    let error = f.invoke(
-        &[
-            "run",
             "-c",
-            "hidden",
             "-a",
             "dsh",
             "-p",
             "go",
-            "--wait",
             "--",
             "--",
             "--session-id",
             "other",
         ],
-        false,
     )?;
-    assert!(error.contains("--session-id"), "{error}");
-    assert!(worktree::load_metadata(&f.ctx, "hidden")?.is_none());
+    assert_eq!(f.record("hidden")?.primary_session(), &PrimarySession::Host);
 
     f.repo.cage(&["create", "info"])?;
     for flag in ["--version", "--help", "-v"] {
@@ -310,44 +327,10 @@ fn claude_confirms_uuid_on_success_and_legacy_and_unbound_tasks_stay_distinct() 
     assert_eq!(started[1].len(), 36);
     assert_eq!(started[1].as_bytes()[14], b'4');
     f.run("foo", &["--one-shot", "-p", "review"])?;
-    for (agent, flag) in [
-        ("claude", "-rother"),
-        ("gemini", "-rother"),
-        ("opencode", "-sother"),
-    ] {
-        let error = f.invoke(
-            &[
-                "run",
-                "foo",
-                "--one-shot",
-                "-a",
-                agent,
-                "-p",
-                "review",
-                "--",
-                flag,
-            ],
-            false,
-        )?;
-        assert!(error.contains("attached"), "{error}");
-    }
     assert_eq!(
         f.run("foo", &["-p", "again"])?[..2],
         ["--resume", &started[1]]
     );
-    f.invoke(
-        &[
-            "run",
-            "foo",
-            "-a",
-            "claude",
-            "-p",
-            "conflict",
-            "--",
-            "--continue",
-        ],
-        false,
-    )?;
     let mut old = serde_json::to_value(f.record("foo")?)?;
     old.as_object_mut().unwrap().remove("primary");
     fs::write(
