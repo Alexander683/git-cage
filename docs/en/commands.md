@@ -136,6 +136,82 @@ Wait for existing tasks without stopping them. Ctrl+C/SIGTERM exits waiting with
 
 Clean one task by ID, or all tasks when omitted. `--dry-run` is a read-only preview (`--json` requires `--dry-run`). Active tasks are always blocked even with `--force`. Without `--dry-run`, `--force` discards unmerged branches, local edits, and untracked files.
 
+## Compare two patches with Git and Cage
+
+This walkthrough uses only Git, Cage, and your shell (no agent account or network access).
+
+Create a disposable repository with an initial commit (configure `user.name` and `user.email` first if unset):
+
+```sh
+git init demo
+cd demo
+echo base > README.md
+git add README.md
+git commit -m "initial"
+```
+
+On PowerShell, replace `echo base > README.md` with `Set-Content README.md base`.
+
+Run two tasks that each append a different line to `README.md`. Each task edits its own worktree while the main checkout stays unchanged:
+
+```sh
+# Bash
+cage run --name patch-a --wait --plain -- sh -c "echo patch-a >> README.md"
+cage run --name patch-b --wait --plain -- sh -c "echo patch-b >> README.md"
+```
+
+```powershell
+# PowerShell
+cage run --name patch-a --wait --plain -- powershell.exe -NoProfile -Command "Add-Content README.md patch-a"
+cage run --name patch-b --wait --plain -- powershell.exe -NoProfile -Command "Add-Content README.md patch-b"
+```
+
+Compare the two worktrees without modifying them. `README.md` appears under `Modified in both:` as `README.md [different]`, and the diff shows `-patch-a` against `+patch-b`:
+
+```sh
+cage compare patch-a patch-b
+```
+
+Run a verification check in `patch-a`:
+
+```sh
+cage verify patch-a --cmd "git diff --check"
+```
+
+Edit `README.md` in the `patch-a` worktree from the main checkout, then check status with `cage list`:
+
+```sh
+# Bash
+echo patch-a-2 >> .cage/worktrees/patch-a/README.md
+cage list
+```
+
+```powershell
+# PowerShell
+Add-Content .cage\worktrees\patch-a\README.md patch-a-2
+cage list
+```
+
+`patch-a` now shows `STALE` because its worktree changed after verification (`patch-b` still shows `-`). Re-run `cage verify` without `--cmd` to reuse the saved command and refresh `PASS`:
+
+```sh
+cage verify patch-a
+```
+
+Preview cleanup first:
+
+```sh
+cage clean --id patch-a --dry-run
+cage clean --id patch-b --dry-run
+```
+
+Because both worktrees have uncommitted edits, the preview reports `dirty=yes` and blocks removal. Once you have reviewed the preview and are ready to discard those uncommitted edits, force-clean the example tasks:
+
+```sh
+cage clean --id patch-a --force
+cage clean --id patch-b --force
+```
+
 ## Recheck a task before merging
 
 After editing a task, run its saved check again without calling the agent.
