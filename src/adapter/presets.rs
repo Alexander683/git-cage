@@ -260,7 +260,7 @@ impl AgentAdapter for DshAdapter {
                 .any(|arg| arg == flag || arg.split_once('=').is_some_and(|(key, _)| key == flag))
         };
         if !has_flag("--session-id") {
-            bail!("dsh requires an explicit session id to resume; pass -- --session-id <id>");
+            bail!("No exact DSH session is bound. Pass -a dsh -p \"Continue\" -- --session-id <id> or start a new task with cage run -c -a dsh -p \"Build\" -- --json");
         }
         self.build_command(prompt, auto_approve, tail)
     }
@@ -455,7 +455,7 @@ impl AgentAdapter for CustomAdapter {
     ) -> Result<CommandSpec> {
         if self.cfg.resume_args.is_empty() {
             bail!(
-                "Custom adapter '{}' does not configure resume_args in .cage.toml",
+                "Custom adapter '{}' does not configure resume_args in .cage.toml. Set resume_args or create a new task with cage run -c",
                 self.id
             );
         }

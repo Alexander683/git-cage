@@ -1,6 +1,7 @@
 mod guard;
 pub mod plain;
 pub mod pty_worker;
+mod session;
 pub mod tailer;
 #[doc(hidden)]
 pub mod worker;
