@@ -237,9 +237,11 @@ fn follow_up_prompt_modal_supports_utf8_editing_paste_and_submit() -> Result<()>
     let mut manager = dashboard_tasks(&repo)?;
     {
         let idle = manager.get_mut("idle").unwrap();
-        idle.agent = Some("local".into());
+        idle.primary_agent = Some("local".into());
+        idle.agent = Some("generic".into());
         let live = manager.get_mut("live").unwrap();
-        live.agent = None;
+        live.primary_agent = None;
+        live.agent = Some("reviewer".into());
         live.status = crate::runner::TaskStatus::Idle;
     }
     let tasks = manager.tasks();
@@ -327,7 +329,7 @@ fn follow_up_rejects_active_task_and_empty_submit() -> Result<()> {
     let mut manager = dashboard_tasks(&repo)?;
     {
         let live = manager.get_mut("live").unwrap();
-        live.agent = Some("local".into());
+        live.primary_agent = Some("local".into());
     }
     let tasks = manager.tasks();
     let mut state = AppState::new(SandboxTier::Disabled);

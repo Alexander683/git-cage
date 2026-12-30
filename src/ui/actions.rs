@@ -71,9 +71,10 @@ impl Actions {
                         Some(format!("Task '{task_id}' is still running or verifying."));
                     return Ok(());
                 }
-                if manager.get(task_id).is_some_and(|task| {
-                    task.agent.as_deref().is_none_or(|agent| agent == "generic")
-                }) {
+                if manager
+                    .get(task_id)
+                    .is_some_and(|task| task.primary_agent.is_none())
+                {
                     state.status_message =
                         Some(format!("Task '{task_id}' has no resumable agent."));
                     return Ok(());

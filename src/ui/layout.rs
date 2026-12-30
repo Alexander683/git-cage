@@ -105,7 +105,7 @@ fn task_item(task: &ManagedTask) -> ListItem<'_> {
 fn terminal(frame: &mut Frame, area: Rect, state: &AppState, tasks: &[ManagedTask]) {
     let Some(task) = state.selected_task(tasks) else {
         frame.render_widget(
-            Paragraph::new("No tasks. Use cage spawn or cage run to create one.")
+            Paragraph::new("No tasks. Use cage create or cage run -c to create one.")
                 .block(Block::bordered().title(" Terminal "))
                 .wrap(Wrap { trim: true }),
             area,
@@ -158,7 +158,11 @@ fn terminal(frame: &mut Frame, area: Rect, state: &AppState, tasks: &[ManagedTas
             VerifyOutcome::Failed { exit_code, .. } => {
                 format!(" Verify FAILED (exit {exit_code}) · press v for log ").red()
             }
-            VerifyOutcome::Stale => format!(" STALE - run cage verify {} ", task.id).yellow(),
+            VerifyOutcome::Stale => format!(
+                " STALE - run cage verify {} ",
+                crate::git::worktree::id_arg(&task.id)
+            )
+            .yellow(),
             VerifyOutcome::Passed { summary } => format!(" Verify PASSED: {summary} ").green(),
             VerifyOutcome::Running | VerifyOutcome::Pending => " Verifying... ".yellow(),
         });
@@ -614,8 +618,13 @@ fn render_modal(frame: &mut Frame, state: &mut AppState, tasks: &[ManagedTask]) 
         } else {
             input_line.push(Span::styled(" ", Style::new().reversed()));
         }
+        let agent = tasks
+            .iter()
+            .find(|task| task.id == *task_id)
+            .and_then(|task| task.primary_agent.as_deref())
+            .unwrap_or("the primary agent");
         let body = vec![
-            Line::from(format!("Resume task {task_id} with a follow-up prompt:")),
+            Line::from(format!("Resume task {task_id} with {agent}")),
             Line::default(),
             Line::from(input_line),
         ];

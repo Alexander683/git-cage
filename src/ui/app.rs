@@ -592,7 +592,7 @@ impl AppState {
                     if task.is_active() {
                         self.status_message =
                             Some(format!("Task '{}' is still running or verifying.", task.id));
-                    } else if task.agent.as_deref().is_none_or(|agent| agent == "generic") {
+                    } else if task.primary_agent.is_none() {
                         self.status_message =
                             Some(format!("Task '{}' has no resumable agent.", task.id));
                     } else {

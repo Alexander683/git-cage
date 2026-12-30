@@ -760,7 +760,14 @@ fn verify_modal_shows_failure_and_preserves_selection() -> Result<()> {
 #[test]
 fn follow_up_prompt_and_confirm_stop_modals_render() -> Result<()> {
     let repo = TempRepo::new()?;
-    let manager = dashboard_tasks(&repo)?;
+    let mut manager = dashboard_tasks(&repo)?;
+    let task = manager
+        .tasks_mut()
+        .iter_mut()
+        .find(|t| t.id == "idle")
+        .unwrap();
+    task.agent = Some("claude".into());
+    task.primary_agent = Some("codex".into());
     let mut state = AppState::new(SandboxTier::Disabled);
     state.modal = ModalState::FollowUpPrompt {
         task_id: "idle".into(),
@@ -786,7 +793,7 @@ fn follow_up_prompt_and_confirm_stop_modals_render() -> Result<()> {
     }
     for text in [
         "Follow-up Prompt",
-        "Resume task idle with a follow-up prompt:",
+        "Resume task idle with codex",
         "hello world",
         "Enter submit",
         "Esc cancel",
