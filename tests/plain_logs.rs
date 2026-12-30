@@ -68,6 +68,7 @@ fn logs_plain_and_raw_flags_are_mutually_exclusive() -> Result<()> {
     let run_conflict = cage(&repo)
         .args([
             "run",
+            "-c",
             "--wait",
             "--plain",
             "--raw",
@@ -78,7 +79,7 @@ fn logs_plain_and_raw_flags_are_mutually_exclusive() -> Result<()> {
         .output()?;
     assert!(!run_conflict.status.success());
     let run_requires_wait = cage(&repo)
-        .args(["run", "--plain", "--", "git", "--version"])
+        .args(["run", "-c", "--plain", "--", "git", "--version"])
         .output()?;
     assert!(!run_requires_wait.status.success());
     Ok(())
@@ -87,7 +88,7 @@ fn logs_plain_and_raw_flags_are_mutually_exclusive() -> Result<()> {
 #[test]
 fn logs_plain_strips_ansi_conpty_and_tail_counts_visible_lines() -> Result<()> {
     let repo = TempRepo::new()?;
-    let out = cage(&repo).args(["spawn", "plain-log"]).output()?;
+    let out = cage(&repo).args(["create", "plain-log"]).output()?;
     ensure!(out.status.success(), "{out:?}");
     let log_dir = repo.0.join(".cage").join("logs");
     fs::create_dir_all(&log_dir)?;
@@ -137,7 +138,7 @@ fn run_wait_plain_and_raw_stream_expected_output() -> Result<()> {
     };
     let plain = cage(&repo)
         .args([
-            "run", "--wait", "--plain", "--name", "wp", "--", shell, flag, script,
+            "run", "--wait", "--plain", "-c", "wp", "--", shell, flag, script,
         ])
         .output()?;
     ensure!(plain.status.success(), "{plain:?}");
@@ -147,7 +148,7 @@ fn run_wait_plain_and_raw_stream_expected_output() -> Result<()> {
 
     let raw = cage(&repo)
         .args([
-            "run", "--wait", "--raw", "--name", "wr", "--", shell, flag, script,
+            "run", "--wait", "--raw", "-c", "wr", "--", shell, flag, script,
         ])
         .output()?;
     ensure!(raw.status.success(), "{raw:?}");

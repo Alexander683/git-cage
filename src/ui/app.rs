@@ -24,7 +24,6 @@ pub enum ModalState {
     None,
     ConfirmAccept {
         task_id: TaskId,
-        prune_others: bool,
     },
     ConfirmClean {
         task_id: TaskId,
@@ -77,7 +76,6 @@ pub enum UiEffect {
     AcceptTask {
         task_id: TaskId,
         squash: bool,
-        prune_others: bool,
     },
 }
 
@@ -492,21 +490,12 @@ impl AppState {
             self.modal = ModalState::None;
             return effect;
         }
-        if let ModalState::ConfirmAccept {
-            task_id,
-            prune_others,
-        } = &mut self.modal
-        {
+        if let ModalState::ConfirmAccept { task_id } = &self.modal {
             let effect = match key.code {
                 KeyCode::Char('m' | 's') | KeyCode::Enter => UiEffect::AcceptTask {
                     task_id: task_id.clone(),
                     squash: key.code == KeyCode::Char('s'),
-                    prune_others: *prune_others,
                 },
-                KeyCode::Char('p') => {
-                    *prune_others = !*prune_others;
-                    return UiEffect::None;
-                }
                 KeyCode::Char('n') | KeyCode::Esc => UiEffect::None,
                 _ => return UiEffect::None,
             };
@@ -603,7 +592,7 @@ impl AppState {
                     if task.is_active() {
                         self.status_message =
                             Some(format!("Task '{}' is still running or verifying.", task.id));
-                    } else if task.agent.as_deref().is_none_or(|agent| agent == "generic") {
+                    } else if task.primary_agent.is_none() {
                         self.status_message =
                             Some(format!("Task '{}' has no resumable agent.", task.id));
                     } else {
@@ -659,7 +648,6 @@ impl AppState {
                 if let Some(task) = selected {
                     self.modal = ModalState::ConfirmAccept {
                         task_id: task.id.clone(),
-                        prune_others: false,
                     };
                 }
             }

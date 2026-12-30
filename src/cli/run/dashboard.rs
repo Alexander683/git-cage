@@ -83,7 +83,8 @@ pub(in crate::cli) fn dashboard(
                     .is_some();
             if !has_verify_command {
                 return Ok(ActionOutcome::Message(format!(
-                    "No verification command configured for '{task_id}'. Run `cage verify {task_id} --cmd <cmd>` or set [verify].command."
+                    "No verification command configured for '{task_id}'. Run `cage verify --cmd <cmd> {}` or set [verify].command.",
+                    worktree::id_arg(&task_id)
                 )));
             }
             spawn_verification(ctx, &task_id, &ui_options)?;
@@ -121,12 +122,8 @@ pub(in crate::cli) fn dashboard(
             )?;
             Ok(ActionOutcome::Message(format!("Resumed {task_id}")))
         }
-        DashboardAction::AcceptTask {
-            task_id,
-            squash,
-            prune_others,
-        } => {
-            accept_task(ctx, &task_id, squash, false, prune_others, false).map(ActionOutcome::Exit)
+        DashboardAction::AcceptTask { task_id, squash } => {
+            accept_task(ctx, &task_id, squash, false, false).map(ActionOutcome::Exit)
         }
     };
     config.sandbox.disable |= ui_options.no_sandbox;
@@ -145,11 +142,12 @@ fn spawn_verification(
 ) -> Result<()> {
     let exe = std::env::current_exe().context("Locating cage binary")?;
     let mut command = Command::new(exe);
-    command.arg("verify").arg(task_id);
+    command.arg("verify");
     if ui_options.unsafe_verify || ui_options.no_sandbox {
         command.arg("--unsafe-verify");
     }
     command
+        .args(["--", task_id])
         .current_dir(&ctx.repo_root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

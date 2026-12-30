@@ -32,7 +32,7 @@ fn task(ctx: &RepoContext, id: &str) -> Result<WorktreeRecord> {
 #[test]
 fn verify_saves_overrides_and_rechecks_current_worktree_without_running_agent() -> Result<()> {
     let (repo, ctx) = fixture("")?;
-    repo.cage(&["spawn", "task"])?;
+    repo.cage(&["create", "task"])?;
     let missing = repo.output(&["verify", "task"])?;
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("--cmd"));
@@ -54,7 +54,8 @@ fn verify_saves_overrides_and_rechecks_current_worktree_without_running_agent() 
     assert!(!first.has_run && first.last_exit_code.is_none());
     fs::write(first.path.join("additional"), "new content")?;
     assert!(repo.cage(&["list", "--json"])?.contains("STALE"));
-    assert_eq!(repo.cage(&["verify", "Task"])?, result);
+    assert!(!repo.output(&["verify", "Task"])?.status.success());
+    assert_eq!(repo.cage(&["verify", "task"])?, result);
     let updated = task(&ctx, "task")?;
     assert_ne!(first.verify_fingerprint, updated.verify_fingerprint);
     assert!(repo.cage(&["list", "--json"])?.contains("PASS"));
@@ -69,7 +70,7 @@ fn verify_all_runs_every_configured_check_and_reports_partial_failure() -> Resul
         fixture("[verify]\ncommand='git grep MARKER -- .cage.toml'\ntimeout_secs=20\n")?;
     assert!(!repo.output(&["verify", "--all"])?.status.success());
     for id in ["alpha", "beta"] {
-        repo.cage(&["spawn", id])?;
+        repo.cage(&["create", id])?;
     }
     fs::write(task(&ctx, "alpha")?.path.join(".cage.toml"), "# no match")?;
     let output = repo.output(&["verify", "--all"])?;
@@ -100,7 +101,7 @@ fn manual_pass_does_not_erase_agent_failure_or_change_execution_times() -> Resul
     let (repo, ctx) = fixture("")?;
     let output = repo.output(&[
         "run",
-        "--name",
+        "-c",
         "failed",
         "--wait",
         "--verify",
@@ -128,7 +129,7 @@ fn manual_pass_does_not_erase_agent_failure_or_change_execution_times() -> Resul
 #[test]
 fn verify_rejects_active_and_substituted_worktrees() -> Result<()> {
     let (repo, ctx) = fixture("verify = 'echo OK'\n")?;
-    repo.cage(&["spawn", "task"])?;
+    repo.cage(&["create", "task"])?;
     let lease = worktree::acquire_task_lease(&ctx, "task")?;
     let busy = repo.output(&["verify", "task"])?;
     assert!(!busy.status.success());
@@ -143,9 +144,46 @@ fn verify_rejects_active_and_substituted_worktrees() -> Result<()> {
 }
 
 #[test]
+fn failed_verification_cleanup_cannot_leave_a_pass_or_running_verdict() -> Result<()> {
+    let (repo, ctx) = fixture("")?;
+    let stop = if cfg!(windows) {
+        "powershell -NoProfile -Command [IO.Directory]::CreateDirectory($env:CAGE_TEST_FAULT)"
+    } else {
+        r#"mkdir "$CAGE_TEST_FAULT""#
+    };
+    let temp = if cfg!(windows) {
+        "powershell -NoProfile -Command [IO.Directory]::Delete($env:CAGE_TEST_FAULT); [IO.File]::WriteAllText($env:CAGE_TEST_FAULT, 'occupied')"
+    } else {
+        r#"rmdir "$CAGE_TEST_FAULT" && echo occupied > "$CAGE_TEST_FAULT""#
+    };
+    for (id, command, path) in [
+        ("temp", temp, ctx.cage_dir.join("tmp").join("temp")),
+        ("stop", stop, worktree::stop_path(&ctx, "stop")?),
+    ] {
+        repo.cage(&["create", id])?;
+        let output = Command::new(CAGE)
+            .current_dir(&repo.0)
+            .env("CAGE_TEST_FAULT", &path)
+            .args(["verify", id, "--unsafe-verify", "--cmd", command])
+            .output()?;
+        assert!(path.exists(), "{output:?}");
+        assert!(!output.status.success(), "{output:?}");
+        let record = task(&ctx, id)?;
+        assert!(
+            matches!(record.last_verify, Some(VerifyOutcome::Failed { .. })),
+            "{record:?}"
+        );
+        assert!(record.verify_fingerprint.is_none());
+        assert!(!worktree::is_task_active(&ctx, id)?);
+        assert!(!repo.output(&["accept", id])?.status.success());
+    }
+    Ok(())
+}
+
+#[test]
 fn stop_cancels_standalone_verification_without_marking_the_agent_killed() -> Result<()> {
     let (repo, ctx) = fixture("")?;
-    repo.cage(&["spawn", "task"])?;
+    repo.cage(&["create", "task"])?;
     let slow = if cfg!(windows) {
         "powershell -NoProfile -Command Start-Sleep -Seconds 8"
     } else {
@@ -177,10 +215,60 @@ fn stop_cancels_standalone_verification_without_marking_the_agent_killed() -> Re
 
 #[cfg(unix)]
 #[test]
+fn sigint_cancels_manual_verification_and_skips_later_targets() -> Result<()> {
+    let (repo, ctx) = fixture("")?;
+    for id in ["first", "next"] {
+        repo.cage(&["create", id])?;
+    }
+    let before = task(&ctx, "next")?;
+    let mut child = Command::new(CAGE)
+        .current_dir(&repo.0)
+        .args([
+            "verify",
+            "first",
+            "next",
+            "--cmd",
+            r#"if [ "$CAGE_TASK_ID" = first ]; then sleep 10; fi"#,
+        ])
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let interrupted = polling::wait_until(Duration::from_secs(6), || {
+        Ok(task(&ctx, "first")?.last_verify == Some(VerifyOutcome::Running))
+    })
+    .and_then(|()| {
+        let status = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()?;
+        anyhow::ensure!(status.success(), "could not interrupt cage verify");
+        Ok(())
+    });
+    if interrupted.is_err() {
+        let _ = child.kill();
+    }
+    let output = child.wait_with_output()?;
+    interrupted?;
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Interrupted by signal"),
+        "{output:?}"
+    );
+    let first = task(&ctx, "first")?;
+    assert!(matches!(
+        first.last_verify,
+        Some(VerifyOutcome::Failed { .. })
+    ));
+    assert!(!first.killed);
+    assert!(!worktree::is_task_active(&ctx, "first")?);
+    assert_eq!(task(&ctx, "next")?, before);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn standalone_verify_honors_sandbox_and_explicit_override() -> Result<()> {
     use git_cage::sandbox::{create_driver, SandboxTier};
     let (repo, _) = fixture("")?;
-    repo.cage(&["spawn", "task"])?;
+    repo.cage(&["create", "task"])?;
     let probe = repo.0.join("probe");
     let check = |extra: &[&str]| {
         Command::new(CAGE)

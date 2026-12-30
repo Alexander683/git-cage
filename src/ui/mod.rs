@@ -61,7 +61,6 @@ pub enum DashboardAction {
     AcceptTask {
         task_id: TaskId,
         squash: bool,
-        prune_others: bool,
     },
 }
 
@@ -512,15 +511,9 @@ fn process_events(
                 DashboardAction::ResumeTask { task_id, prompt }
             }
             UiEffect::StopTask(task_id) => DashboardAction::StopTask(task_id),
-            UiEffect::AcceptTask {
-                task_id,
-                squash,
-                prune_others,
-            } => DashboardAction::AcceptTask {
-                task_id,
-                squash,
-                prune_others,
-            },
+            UiEffect::AcceptTask { task_id, squash } => {
+                DashboardAction::AcceptTask { task_id, squash }
+            }
         };
         actions.start(action, manager, state)?;
         break;

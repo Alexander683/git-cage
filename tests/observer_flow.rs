@@ -86,6 +86,7 @@ fn conflict_radar_detects_overlapping_edits_and_updates_ui_state() -> Result<()>
                 last_verify: None,
                 hydrated_symlinks: vec!["linked".into()],
                 killed: false,
+                primary: Default::default(),
                 has_run: false,
                 verify_cmd: None,
                 verify_timeout_secs: None,
@@ -179,7 +180,7 @@ fn auto_verifier_runs_on_zero_exit_and_skips_nonzero() -> Result<()> {
         Ok(Command::new(env!("CARGO_BIN_EXE_cage"))
             .current_dir(&repo.0)
             .args([
-                "run", "--wait", "--name", id, "--verify", verify, "--", shell, flag, exit,
+                "run", "--wait", "-c", id, "--verify", verify, "--", shell, flag, exit,
             ])
             .output()?)
     };
@@ -237,8 +238,7 @@ fn cli_headless_verify_pass_and_fail() -> Result<()> {
     fs::write(repo.0.join(".cage.toml"), format!("verify = '{config}'"))?;
     let run = |id: &str, verify: Option<&str>| -> Result<(bool, String)> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_cage"));
-        cmd.current_dir(&repo.0)
-            .args(["run", "--wait", "--name", id]);
+        cmd.current_dir(&repo.0).args(["run", "--wait", "-c", id]);
         if let Some(check) = verify {
             cmd.args(["--verify", check]);
         }
@@ -330,7 +330,7 @@ fn cli_timeout_overrides_verify_table() -> Result<()> {
     )?;
     let output = Command::new(env!("CARGO_BIN_EXE_cage"))
         .current_dir(&repo.0)
-        .args(["run", "--wait", "--verify-timeout", "0", "--", "true"])
+        .args(["run", "-c", "--wait", "--verify-timeout", "0", "--", "true"])
         .output()?;
     assert!(!output.status.success());
     assert!(
@@ -499,12 +499,15 @@ exec "$REAL_GIT" "$@"
     #[test]
     fn sigterm_while_reading_prompt_does_not_wait_for_eof() -> Result<()> {
         let repo = TempRepo::new()?;
+        fs::write(
+            repo.0.join(".cage.toml"),
+            "[adapters.local]\nprogram = 'true'\n",
+        )?;
         let fifo = repo.0.join("prompt");
         ensure!(Command::new("mkfifo").arg(&fifo).status()?.success());
         let child = cage(&repo)
-            .args(["run", "--wait", "--prompt-file"])
+            .args(["run", "-c", "-a", "local", "--wait", "--prompt-file"])
             .arg(&fifo)
-            .args(["--", "true"])
             .spawn()?;
         // Opening the writer synchronizes with the reader. Keep it open across SIGTERM.
         let (tx, rx) = mpsc::channel();
@@ -521,7 +524,7 @@ exec "$REAL_GIT" "$@"
     fn sigterm_during_creation_rolls_back_before_launch() -> Result<()> {
         let repo = TempRepo::new()?;
         let output = signal_at(&repo, "create")?
-            .args(["run", "--wait", "--name", "early", "--", "true"])
+            .args(["run", "--wait", "-c", "early", "--", "true"])
             .output()?;
         assert_interrupted(&output);
         let ctx = git::discover(&repo.0)?;
@@ -547,7 +550,7 @@ exec "$REAL_GIT" "$@"
         )?;
         let output = signal_at(&repo, "double")?
             .current_dir(&linked)
-            .args(["run", "--wait", "--", "true"])
+            .args(["run", "-c", "--wait", "--", "true"])
             .output()?;
         assert_eq!(output.status.signal(), Some(signal_hook::consts::SIGHUP));
         assert!(!repo.0.join(".cage").exists());
@@ -569,7 +572,7 @@ args = ["-c", "exec sleep 30", "{prompt}"]
             .args([
                 "run",
                 "--wait",
-                "--name",
+                "-c",
                 "batch",
                 "-a",
                 "local,local,local",
@@ -591,15 +594,7 @@ args = ["-c", "exec sleep 30", "{prompt}"]
     fn worker_sigterm_before_leased_acknowledges_killed_attempt_without_spawning() -> Result<()> {
         let repo = TempRepo::new()?;
         let output = signal_at(&repo, "worker")?
-            .args([
-                "run",
-                "--wait",
-                "--name",
-                "early",
-                "--",
-                "touch",
-                "unexpected",
-            ])
+            .args(["run", "--wait", "-c", "early", "--", "touch", "unexpected"])
             .output()?;
         assert!(!output.status.success());
         assert!(
@@ -617,11 +612,11 @@ args = ["-c", "exec sleep 30", "{prompt}"]
         let repo = TempRepo::new()?;
         let ctx = git::discover(&repo.0)?;
         let seed = cage(&repo)
-            .args(["run", "--wait", "--name", "keep", "--", "touch", "keep.txt"])
+            .args(["run", "--wait", "-c", "keep", "--", "touch", "keep.txt"])
             .output()?;
         ensure!(seed.status.success(), "{seed:?}");
         let output = signal_at(&repo, "resume")?
-            .args(["run", "--wait", "-r", "keep", "--", "sleep", "30"])
+            .args(["run", "--wait", "keep", "--", "sleep", "30"])
             .output()?;
         assert_interrupted(&output);
         assert_killed(&ctx, "keep")?;
@@ -638,7 +633,7 @@ args = ["-c", "exec sleep 30", "{prompt}"]
             .args([
                 "run",
                 "--wait",
-                "--name",
+                "-c",
                 "sigterm-test",
                 "--",
                 "sh",
@@ -669,7 +664,7 @@ args = ["-c", "exec sleep 30", "{prompt}"]
             .args([
                 "run",
                 "--wait",
-                "--name",
+                "-c",
                 "verify-term",
                 "--verify",
                 r#"sleep 30 & echo "VPID=$!" > vpid.txt; wait"#,
@@ -692,7 +687,7 @@ args = ["-c", "exec sleep 30", "{prompt}"]
         let started = cage(&repo)
             .args([
                 "run",
-                "--name",
+                "-c",
                 "detached",
                 "--",
                 "sh",
@@ -774,7 +769,7 @@ args = ["-c", "exec sleep 30", "{prompt}"]
             .current_dir(&repo.0)
             .args([
                 "run",
-                "--name",
+                "-c",
                 "ver-stop",
                 "--verify",
                 r#"sleep 30 & echo "VPID=$!" > vpid.txt; wait"#,

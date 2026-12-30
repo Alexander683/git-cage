@@ -100,7 +100,7 @@ fn clean_dry_run_previews_without_deleting_and_respects_force() -> Result<()> {
             "run",
             "--wait",
             "--no-sandbox",
-            "--name",
+            "-c",
             "dirty",
             "--",
             "git",
@@ -149,7 +149,7 @@ fn clean_dry_run_previews_without_deleting_and_respects_force() -> Result<()> {
         Ok(())
     };
 
-    let preview = cage_json(&repo, &["clean", "--dry-run", "--json"])?;
+    let preview = cage_json(&repo, &["clean", "--all", "--dry-run", "--json"])?;
     assert_eq!(preview["schema_version"], 1);
     assert_eq!(preview["force"], false);
     let items = preview["items"].as_array().context("preview items")?;
@@ -163,7 +163,7 @@ fn clean_dry_run_previews_without_deleting_and_respects_force() -> Result<()> {
     assert!(!item["blockers"].as_array().context("blockers")?.is_empty());
     assert_intact()?;
 
-    let forced = cage_json(&repo, &["clean", "--force", "--dry-run", "--json"])?;
+    let forced = cage_json(&repo, &["clean", "--all", "--force", "--dry-run", "--json"])?;
     assert_eq!(forced["schema_version"], 1);
     assert_eq!(forced["force"], true);
     let items = forced["items"].as_array().context("forced preview items")?;
@@ -180,7 +180,7 @@ fn clean_dry_run_previews_without_deleting_and_respects_force() -> Result<()> {
 #[test]
 fn clean_dry_run_single_id_and_human_output() -> Result<()> {
     let repo = TempRepo::new()?;
-    cage_ok(&repo, &["spawn", "preview"])?;
+    cage_ok(&repo, &["create", "preview"])?;
     let worktree = repo.0.join(".cage").join("worktrees").join("preview");
     fs::write(worktree.join("README.md"), "local edit\n")?;
     let meta: Value = serde_json::from_slice(&fs::read(
@@ -188,7 +188,7 @@ fn clean_dry_run_single_id_and_human_output() -> Result<()> {
     )?)?;
     let path = meta["path"].as_str().context("metadata path")?;
 
-    let text = cage_ok(&repo, &["clean", "--id", "preview", "--dry-run"])?;
+    let text = cage_ok(&repo, &["clean", "preview", "--dry-run"])?;
     assert!(text.contains("preview"), "{text}");
     assert!(text.contains("cage/preview/work"), "{text}");
     assert!(text.contains(path), "{text}");
@@ -198,7 +198,7 @@ fn clean_dry_run_single_id_and_human_output() -> Result<()> {
         lower.contains("blocker") || lower.contains("uncommitted") || lower.contains("--force"),
         "missing blockers: {text}"
     );
-    let forced = cage_ok(&repo, &["clean", "--id", "preview", "--force", "--dry-run"])?;
+    let forced = cage_ok(&repo, &["clean", "preview", "--force", "--dry-run"])?;
     assert!(forced.contains("would remove"), "{forced}");
     assert!(worktree.is_dir(), "worktree deleted");
     assert_eq!(
@@ -224,7 +224,7 @@ fn clean_dry_run_blocks_active_task_even_with_force() -> Result<()> {
         vec![
             "run",
             "--no-sandbox",
-            "--name",
+            "-c",
             "live",
             "--",
             "cmd",
@@ -235,7 +235,7 @@ fn clean_dry_run_blocks_active_task_even_with_force() -> Result<()> {
         vec![
             "run",
             "--no-sandbox",
-            "--name",
+            "-c",
             "live",
             "--",
             "sh",
@@ -247,10 +247,7 @@ fn clean_dry_run_blocks_active_task_even_with_force() -> Result<()> {
     let running = cage_json(&repo, &["show", "live", "--json"])?;
     assert_eq!(running["active"], true, "{running}");
 
-    let preview = cage_json(
-        &repo,
-        &["clean", "--id", "live", "--force", "--dry-run", "--json"],
-    )?;
+    let preview = cage_json(&repo, &["clean", "live", "--force", "--dry-run", "--json"])?;
     assert_eq!(preview["schema_version"], 1);
     assert_eq!(preview["force"], true);
     let items = preview["items"].as_array().context("preview items")?;
@@ -272,7 +269,7 @@ fn clean_dry_run_blocks_active_task_even_with_force() -> Result<()> {
     let still_active = cage_json(&repo, &["show", "live", "--json"])?;
     assert_eq!(still_active["active"], true, "{still_active}");
     cage_ok(&repo, &["stop", "live"])?;
-    cage_ok(&repo, &["clean", "--force"])?;
+    cage_ok(&repo, &["clean", "--all", "--force"])?;
     assert!(!repo.0.join(".cage").join("worktrees").join("live").exists());
     Ok(())
 }
@@ -282,7 +279,7 @@ fn clean_dry_run_handles_legacy_cage_branch() -> Result<()> {
     let repo = TempRepo::new()?;
     git_in(&repo.0, &["branch", "cage/old"])?;
 
-    let preview = cage_json(&repo, &["clean", "--dry-run", "--json"])?;
+    let preview = cage_json(&repo, &["clean", "--all", "--dry-run", "--json"])?;
     assert_eq!(preview["schema_version"], 1);
     let items = preview["items"].as_array().context("preview items")?;
     assert_eq!(items.len(), 1, "{preview}");
@@ -295,7 +292,7 @@ fn clean_dry_run_handles_legacy_cage_branch() -> Result<()> {
 #[test]
 fn clean_json_requires_dry_run() -> Result<()> {
     let repo = TempRepo::new()?;
-    let output = cage(&repo).args(["clean", "--json"]).output()?;
+    let output = cage(&repo).args(["clean", "--all", "--json"]).output()?;
     assert!(!output.status.success(), "clean --json should fail");
     let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
     assert!(stderr.contains("dry-run"), "{stderr}");

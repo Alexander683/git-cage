@@ -86,8 +86,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn spawn_pair(repo: &TempRepo) -> Result<()> {
-    repo.cage(&["spawn", "a"])?;
-    repo.cage(&["spawn", "b"])?;
+    repo.cage(&["create", "a"])?;
+    repo.cage(&["create", "b"])?;
     Ok(())
 }
 
@@ -256,7 +256,7 @@ fn compare_identical_tasks_marks_identical() -> Result<()> {
 #[test]
 fn compare_unknown_task_exits_nonzero() -> Result<()> {
     let repo = TempRepo::new("cage-compare-unknown")?;
-    repo.cage(&["spawn", "a"])?;
+    repo.cage(&["create", "a"])?;
 
     for args in [["compare", "a", "missing"], ["compare", "missing", "a"]] {
         let output = repo.output(&args)?;

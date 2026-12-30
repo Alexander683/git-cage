@@ -1,14 +1,14 @@
 mod ignored;
 
 use super::{
-    acquire_scope_leases, acquire_task_lease, cleanup_control_files, cleanup_scope,
-    cleanup_task_tmp_dir, delete_branch, git_path, load_metadata, lock_accept, remove_checkout,
-    remove_scope, remove_task_files, resolve_task_branch, sanitize_id, TaskLease, WorktreeRecord,
+    acquire_task_lease, cleanup_control_files, cleanup_task_tmp_dir, delete_branch, git_path,
+    load_metadata, lock_accept, remove_checkout, remove_task_files, resolve_task_branch,
+    validate_id, WorktreeRecord,
 };
 use crate::event::VerifyOutcome;
 use crate::git::{
-    attached_branch, current_branch, diff::status_porcelain, git_output, resolve_git_dir, run_git,
-    RepoContext,
+    attached_branch, canonicalize_path, current_branch, diff::status_porcelain, git_output,
+    resolve_git_dir, run_git, RepoContext,
 };
 use anyhow::{bail, ensure, Context, Result};
 use std::{
@@ -59,15 +59,16 @@ fn check_result(record: &mut WorktreeRecord, allow_failed: bool) -> Result<()> {
         };
         bail!("Task '{id}' {reason}. Review the changes before using --allow-failed");
     }
+    let target = super::id_arg(id);
     match record.last_verify {
         Some(VerifyOutcome::Stale) =>
-            bail!("Verification is STALE. Run cage verify {id} before accepting"),
+            bail!("Verification is STALE. Run cage verify {target} before accepting"),
         Some(VerifyOutcome::Running | VerifyOutcome::Pending) =>
-            bail!("Verification did not finish. Run cage verify {id} before accepting"),
+            bail!("Verification did not finish. Run cage verify {target} before accepting"),
         None if record.verify_cmd.is_some() && !agent_failed =>
-            bail!("Missing verification result. Run cage verify {id} before accepting"),
+            bail!("Missing verification result. Run cage verify {target} before accepting"),
         Some(VerifyOutcome::Failed { exit_code, .. }) if !allow_failed =>
-            bail!("Verification failed (exit {exit_code}). Run cage verify {id} or explicitly accept with --allow-failed"),
+            bail!("Verification failed (exit {exit_code}). Run cage verify {target} or explicitly accept with --allow-failed"),
         _ => Ok(()),
     }
 }
@@ -77,9 +78,8 @@ pub fn accept_worktree(
     id: &str,
     squash: bool,
     keep: bool,
-    prune_others: bool,
 ) -> Result<AcceptReport> {
-    accept_with_policy(ctx, id, squash, keep, prune_others, false)
+    accept_with_policy(ctx, id, squash, keep, false)
 }
 
 pub(crate) fn accept_with_policy(
@@ -87,35 +87,41 @@ pub(crate) fn accept_with_policy(
     id: &str,
     squash: bool,
     keep: bool,
-    prune_others: bool,
     allow_failed: bool,
 ) -> Result<AcceptReport> {
-    let id = sanitize_id(id);
-    let record = load_metadata(ctx, &id)?;
-    let branch = resolve_task_branch(ctx, &id, record.as_ref())?;
+    validate_id(id)?;
+    let record = load_metadata(ctx, id)?;
+    let branch = resolve_task_branch(ctx, id, record.as_ref())?;
     check_branch(&ctx.repo_root, &branch)?;
     let _accept_lock = lock_accept(ctx)?;
-    let scope = if !keep && prune_others {
-        let mut scope = cleanup_scope(ctx)?;
-        scope.ids.insert(id.clone());
-        Some(scope)
-    } else {
-        None
-    };
-    let leases: Vec<TaskLease> = match &scope {
-        Some(scope) => acquire_scope_leases(ctx, &scope.ids)?,
-        None => vec![acquire_task_lease(ctx, &id)?],
-    };
+    let lease = acquire_task_lease(ctx, id)?;
     let root = &ctx.repo_root;
     let target_branch = attached_branch(root)?;
-    let mut record = load_metadata(ctx, &id)?;
-    let branch = resolve_task_branch(ctx, &id, record.as_ref())?;
+    let mut record = load_metadata(ctx, id)?;
+    let branch = resolve_task_branch(ctx, id, record.as_ref())?;
     check_branch(root, &branch)?;
+    let checkout = ctx.worktrees_dir.join(id);
+    if !keep {
+        // Avoid committing and merging when the requested cleanup is already
+        // known to fail (e.g. a locked checkout or a branch moved elsewhere).
+        let scope = super::cleanup_scope(ctx, Some(&[id.to_owned()]))?;
+        let target = scope.get(id).context("Missing cleanup target")?;
+        let item = super::inspect_clean_target(ctx, id, target, true, false)?;
+        ensure!(
+            item.would_remove,
+            "Cannot remove task '{id}' after merging. {}",
+            item.blockers.join(", ")
+        );
+    }
     if let Some(meta) = &mut record {
+        // Snapshot and cleanup must both refer to the leased checkout.
+        ensure!(
+            meta.path == checkout || canonicalize_path(&meta.path)? == checkout,
+            "Mismatched worktree path for task '{id}'"
+        );
         check_result(meta, allow_failed)?;
     }
-    let fallback = ctx.worktrees_dir.join(&id);
-    let path = record.as_ref().map_or(&fallback, |meta| &meta.path);
+    let path = &checkout;
     ensure!(
         status_porcelain(root)?.is_empty(),
         "Main repository has uncommitted changes; commit or stash them before accepting a cage task"
@@ -125,7 +131,9 @@ pub(crate) fn accept_with_policy(
     if path.try_exists().context("Checking task worktree")? {
         // Stale metadata or a branch switch must never snapshot another checkout.
         ensure!(
-            resolve_git_dir(path, "--git-common-dir")? == ctx.git_common_dir
+            canonicalize_path(path)? == checkout
+                && super::matches_registration(ctx, path)?
+                && resolve_git_dir(path, "--git-common-dir")? == ctx.git_common_dir
                 && current_branch(path)? == branch,
             "Expected {branch} to be checked out at {}",
             path.display()
@@ -133,12 +141,12 @@ pub(crate) fn accept_with_policy(
         auto_committed = match record.as_ref() {
             Some(meta) => snapshot(
                 path,
-                &id,
+                id,
                 &meta.hydrated_copies,
                 &meta.hydrated_symlinks,
                 meta.base_commit.as_deref(),
             )?,
-            None => snapshot(path, &id, &[], &[], None)?,
+            None => snapshot(path, id, &[], &[], None)?,
         };
     }
 
@@ -147,7 +155,7 @@ pub(crate) fn accept_with_policy(
     ignored::check(root, &branch)?;
     if squash {
         let git_dir = resolve_git_dir(root, "--git-dir")?;
-        if let Err(error) = squash_merge(root, &branch, &id) {
+        if let Err(error) = squash_merge(root, &branch, id) {
             rollback_squash(ctx, &git_dir)
                 .with_context(|| format!("Squash failed ({error:#}) and rollback failed"))?;
             return Err(error.context("Squash merge aborted. Restored the main checkout"));
@@ -164,23 +172,16 @@ pub(crate) fn accept_with_policy(
     }
     let cleaned = if keep {
         Vec::new()
-    } else if prune_others {
-        let scope = scope.as_ref().context("Missing cleanup scope")?;
-        remove_scope(ctx, scope, true)?;
-        scope.ids.iter().cloned().collect()
     } else {
-        remove_checkout(ctx, &ctx.worktrees_dir.join(&id), true)?;
-        run_git(&ctx.repo_root, &["worktree", "prune"])?;
+        remove_checkout(ctx, path, true)?;
         delete_branch(ctx, &branch, true)?;
-        remove_task_files(ctx, [id.as_str()])?;
-        cleanup_task_tmp_dir(ctx, &id)?;
-        vec![id.clone()]
+        remove_task_files(ctx, [id])?;
+        cleanup_task_tmp_dir(ctx, id)?;
+        let _transition = super::lock_lifecycle(ctx)?;
+        drop(lease);
+        cleanup_control_files(ctx, id)?;
+        vec![id.to_owned()]
     };
-    let _transition = super::lock_lifecycle(ctx)?;
-    drop(leases);
-    for cleaned_id in &cleaned {
-        cleanup_control_files(ctx, cleaned_id)?;
-    }
     Ok(AcceptReport {
         branch,
         target_branch,

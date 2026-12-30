@@ -98,7 +98,7 @@ program = "nonexistent-race-agent-xyz"
         "--prompt",
         "hi",
         "--wait",
-        "--name",
+        "-c",
         "missing-check",
         "--unsafe-auto-approve",
     ];
@@ -137,7 +137,7 @@ fn race_verify_accept_and_clean_full_flow() -> Result<()> {
         "--verify",
         verify,
         "--wait",
-        "--name",
+        "-c",
         "race",
         "--no-sandbox",
         "--unsafe-auto-approve",
@@ -192,7 +192,7 @@ fn race_verify_accept_and_clean_full_flow() -> Result<()> {
         fs::read_to_string(remaining[0].path.join("solution.txt"))?,
         "broken-impl\n"
     );
-    repo.cage(&["clean", "--force"])?;
+    repo.cage(&["clean", "--all", "--force"])?;
     assert!(worktree::read_log(&ctx, "race-mock-lose")?.is_none());
     assert_clean(&repo)
 }
@@ -214,7 +214,11 @@ fn accept_squash_and_dirty_main_guard() -> Result<()> {
         "?? solution.txt"
     );
     fs::remove_file(dirty)?;
-    repo.cage(&["accept", "Alpha", "--squash"])?;
+    let invalid = repo.output(&["accept", "Alpha", "--squash"])?;
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("Invalid cage task id"));
+    assert!(tree.is_dir() && !repo.0.join("solution.txt").exists());
+    repo.cage(&["accept", "alpha", "--squash"])?;
     assert_eq!(run_git(&repo.0, &["rev-list", "--count", "HEAD"])?, "2");
     assert_eq!(
         run_git(&repo.0, &["log", "-1", "--format=%s"])?,
@@ -247,7 +251,7 @@ fn empty_squash_preserves_tasks_and_keep_skips_cleanup() -> Result<()> {
 #[test]
 fn race_rolls_back_only_new_tasks_and_reports_total_failure() -> Result<()> {
     let repo = temp_repo()?;
-    repo.cage(&["spawn", "existing"])?;
+    repo.cage(&["create", "existing"])?;
     let ctx = discover(&repo.0)?;
     let race = |agents| {
         repo.output(&[
@@ -259,7 +263,7 @@ fn race_rolls_back_only_new_tasks_and_reports_total_failure() -> Result<()> {
             "--verify",
             "exit 1",
             "--wait",
-            "--name",
+            "-c",
             "race",
             "--no-sandbox",
             "--unsafe-auto-approve",
@@ -295,7 +299,7 @@ fn race_rolls_back_only_new_tasks_and_reports_total_failure() -> Result<()> {
 fn open_command_launches_configured_editor_nonblocking() -> Result<()> {
     use std::{os::unix::fs::PermissionsExt, time::Duration};
     let repo = temp_repo()?;
-    repo.cage(&["spawn", "editor-test"])?;
+    repo.cage(&["create", "editor-test"])?;
     let path = discover(&repo.0)?.worktrees_dir.join("editor-test");
     let editor = repo.0.join("fake-editor.sh");
     let marker = repo.0.join("marker");
@@ -314,8 +318,8 @@ fn missing_agents_and_tasks_are_reported_without_side_effects() -> Result<()> {
     let repo = temp_repo()?;
     for (args, message) in [
         (
-            vec!["run", "-p", "test", "--wait"],
-            "Unknown or missing adapter",
+            vec!["run", "-c", "-p", "test", "--wait"],
+            "Specify -a/--agent or use -- <cmd...>",
         ),
         (vec!["open", "missing"], "does not exist"),
         (
@@ -356,7 +360,7 @@ args = ["-c", 'printf "%s" "{prompt}" > "$CAGE_TASK_ID"']
         "-p",
         "build feature",
         "--wait",
-        "--name",
+        "-c",
         "env",
         "--no-sandbox",
         "--unsafe-auto-approve",
@@ -374,33 +378,101 @@ args = ["-c", 'printf "%s" "{prompt}" > "$CAGE_TASK_ID"']
 }
 
 #[test]
-fn accept_only_prunes_other_tasks_when_requested() -> Result<()> {
-    for prune in [false, true] {
+fn accept_never_discards_other_tasks_even_if_the_old_flag_is_requested() -> Result<()> {
+    for keep in [false, true] {
         let repo = temp_repo()?;
         let ctx = discover(&repo.0)?;
         let winner = worktree::create_worktree(&ctx, "winner", None)?;
         let other = worktree::create_worktree(&ctx, "other", None)?;
         fs::write(winner.join("solution"), "result")?;
         fs::write(other.join("draft"), "keep")?;
-        let conflict = repo.output(&["accept", "winner", "--keep", "--prune-others"])?;
-        assert!(!conflict.status.success());
+        let removed = repo.output(&["accept", "winner", "--prune-others"])?;
+        assert!(!removed.status.success());
+        assert!(String::from_utf8_lossy(&removed.stderr).contains("--prune-others"));
         assert!(winner.exists() && other.exists());
-        if prune {
-            repo.cage(&["accept", "winner", "--prune-others"])?;
-            assert!(!other.exists());
-            assert_clean(&repo)?;
+        assert!(!repo.0.join("solution").exists());
+        let summary = if keep {
+            repo.cage(&["accept", "winner", "--keep"])?
         } else {
-            repo.cage(&["accept", "winner"])?;
-            assert_eq!(
-                run_git(&other, &["branch", "--show-current"])?,
-                "cage/other/work"
-            );
-            assert_eq!(fs::read(other.join("draft"))?, b"keep");
-        }
-        assert!(!winner.exists());
-        assert!(run_git(&repo.0, &["branch", "--list", "cage/winner/work"])?.is_empty());
+            repo.cage(&["accept", "winner"])?
+        };
+        let action = if keep { "kept" } else { "cleaned" };
+        assert!(
+            summary.contains(&format!("{action} task 'winner'")),
+            "{summary}"
+        );
+        assert_eq!(
+            run_git(&other, &["branch", "--show-current"])?,
+            "cage/other/work"
+        );
+        assert_eq!(fs::read(other.join("draft"))?, b"keep");
+        assert_eq!(winner.exists(), keep);
+        assert_eq!(
+            !run_git(&repo.0, &["branch", "--list", "cage/winner/work"])?.is_empty(),
+            keep
+        );
         assert_eq!(fs::read(repo.0.join("solution"))?, b"result");
     }
+    Ok(())
+}
+
+#[test]
+fn accept_leaves_an_unrelated_background_worker_running() -> Result<()> {
+    let repo = temp_repo()?;
+    let ctx = discover(&repo.0)?;
+    repo.cage(&["create", "winner"])?;
+    fs::write(ctx.worktrees_dir.join("winner").join("solution"), "result")?;
+    let mut args = vec!["run", "-c", "busy", "--"];
+    if cfg!(windows) {
+        args.extend(["powershell", "-NoProfile", "-Command", "Start-Sleep 30"]);
+    } else {
+        args.extend(["sleep", "30"]);
+    }
+    repo.cage(&args)?;
+    let accepted = repo.cage(&["accept", "winner"]);
+    let active = worktree::is_task_active(&ctx, "busy");
+    repo.cage(&["stop", "busy"])?;
+    accepted?;
+    assert!(active?);
+    assert_eq!(fs::read(repo.0.join("solution"))?, b"result");
+    assert!(ctx.worktrees_dir.join("busy").is_dir());
+    assert!(worktree::load_metadata(&ctx, "busy")?.is_some());
+    assert!(worktree::load_metadata(&ctx, "winner")?.is_none());
+    Ok(())
+}
+
+#[test]
+fn accept_preflights_locked_checkout_before_snapshot_or_merge() -> Result<()> {
+    let repo = temp_repo()?;
+    let tree = spawn_alpha(&repo)?;
+    fs::write(tree.join("draft"), "keep")?;
+    run_git(&repo.0, &["worktree", "lock", tree.to_str().unwrap()])?;
+    let refs = run_git(&repo.0, &["show-ref"])?;
+    let output = repo.output(&["accept", "alpha"])?;
+    assert!(!output.status.success());
+    assert_eq!(run_git(&repo.0, &["show-ref"])?, refs);
+    assert_eq!(fs::read(tree.join("draft"))?, b"keep");
+    assert!(!repo.0.join("draft").exists());
+    repo.cage(&["accept", "alpha", "--keep"])?;
+    assert_eq!(fs::read(repo.0.join("draft"))?, b"keep");
+    assert!(tree.exists());
+    Ok(())
+}
+
+#[test]
+fn accept_refuses_mismatched_metadata_before_removing_a_checkout() -> Result<()> {
+    let repo = temp_repo()?;
+    let ctx = discover(&repo.0)?;
+    let tree = spawn_alpha(&repo)?;
+    let mut record = worktree::load_metadata(&ctx, "alpha")?.unwrap();
+    fs::write(tree.join("draft"), "keep")?;
+    record.path = ctx.worktrees_dir.join("missing");
+    worktree::save_metadata(&ctx, &record)?;
+    let refs = run_git(&repo.0, &["show-ref"])?;
+    let output = repo.output(&["accept", "alpha", "--allow-failed"])?;
+    assert!(!output.status.success());
+    assert_eq!(run_git(&repo.0, &["show-ref"])?, refs);
+    assert_eq!(fs::read(tree.join("draft"))?, b"keep");
     Ok(())
 }
 
@@ -496,7 +568,7 @@ fn active_lease_blocks_cli_accept_before_snapshot() -> Result<()> {
     let refs = run_git(&repo.0, &["show-ref"])?;
     let locks = ctx.cage_dir.join("locks");
     let lease = worktree::acquire_task_lease(&ctx, "alpha")?;
-    let error = worktree::accept_worktree(&ctx, "alpha", false, false, false).unwrap_err();
+    let error = worktree::accept_worktree(&ctx, "alpha", false, false).unwrap_err();
     assert!(error.to_string().contains("currently active"));
     let refused = repo.output(&["accept", "alpha"])?;
     assert!(!refused.status.success());
@@ -522,7 +594,7 @@ fn snapshot_rejects_staged_and_renamed_sensitive_files_before_adding_other_chang
     fs::write(tree.join("draft"), "pending")?;
     let refs = run_git(&repo.0, &["show-ref"])?;
     let before = status_porcelain(&tree)?;
-    let error = worktree::accept_worktree(&ctx, "alpha", false, true, false)
+    let error = worktree::accept_worktree(&ctx, "alpha", false, true)
         .unwrap_err()
         .to_string();
     for fragment in [
@@ -539,7 +611,7 @@ fn snapshot_rejects_staged_and_renamed_sensitive_files_before_adding_other_chang
 }
 
 #[test]
-fn snapshot_allows_modifying_sensitive_paths_tracked_at_spawn() -> Result<()> {
+fn snapshot_allows_modifying_sensitive_paths_tracked_at_creation() -> Result<()> {
     let repo = temp_repo()?;
     fs::write(repo.0.join(".env.example"), "original")?;
     run_git(&repo.0, &["add", ".env.example"])?;
@@ -561,7 +633,7 @@ fn snapshot_excludes_hydrated_symlinks_even_when_staged() -> Result<()> {
         )?;
         run_git(&repo.0, &["commit", "-am", "hydrate cache"])?;
         fs::create_dir(repo.0.join("shared-cache"))?;
-        repo.cage(&["spawn", "alpha"])?;
+        repo.cage(&["create", "alpha"])?;
         let tree = discover(&repo.0)?.worktrees_dir.join("alpha");
         assert!(tree.join("shared-cache").is_symlink());
         if staged {
@@ -653,7 +725,7 @@ fn hydrated_copies_are_excluded_even_when_staged() -> Result<()> {
     fs::write(repo.0.join(".env"), "fixture")?;
     fs::create_dir(repo.0.join("local"))?;
     fs::write(repo.0.join("local").join("data"), "fixture")?;
-    repo.cage(&["spawn", "alpha"])?;
+    repo.cage(&["create", "alpha"])?;
     let meta = worktree::load_metadata(&ctx, "alpha")?.unwrap();
     assert_eq!(
         meta.hydrated_copies,
@@ -697,14 +769,14 @@ fn snapshot_keeps_staged_copies_out_and_handles_literal_paths_and_deletions() ->
     fs::write(tree.join("[ab]"), "literal")?;
     fs::remove_file(tree.join("README.md"))?;
     run_git(&tree, &["rm", ".cage.toml"])?;
-    let report = worktree::accept_worktree(&ctx, "alpha", false, true, false)?;
+    let report = worktree::accept_worktree(&ctx, "alpha", false, true)?;
     assert!(report.auto_committed && report.cleaned.is_empty());
     assert_eq!(run_git(&repo.0, &["ls-files"])?, "[ab]");
     assert_eq!(
         run_git(&tree, &["diff", "--cached", "--name-only"])?,
         "local/data"
     );
-    let repeat = worktree::accept_worktree(&ctx, "alpha", false, true, false)?;
+    let repeat = worktree::accept_worktree(&ctx, "alpha", false, true)?;
     assert!(!repeat.auto_committed);
     Ok(())
 }

@@ -59,13 +59,36 @@ fn builtin_args(
     mut args: Vec<String>,
     tail: &[String],
     prompt_flag: Option<&str>,
-    prompt: Option<&str>,
+    prompt: &str,
 ) -> Vec<String> {
-    args.extend_from_slice(tail);
-    if let Some(text) = prompt {
-        args.extend(prompt_flag.map(str::to_owned));
-        args.push(text.into());
+    let codex_command = args.first().is_some_and(|arg| arg == "exec")
+        && matches!(prompt, "resume" | "fork" | "review" | "help");
+    let (tail_opts, tail_rest) = match tail.iter().position(|arg| arg == "--") {
+        Some(index) => (&tail[..index], &tail[index..]),
+        None => (tail, &[][..]),
+    };
+    args.extend_from_slice(tail_opts);
+    if let Some(flag) = prompt_flag {
+        // Claude's -p enables print mode (prompt stays positional).
+        // Gemini (--prompt) and Aider (--message) take a flag value before any --.
+        if flag != "-p" {
+            if prompt.starts_with('-') {
+                args.push(format!("{flag}={prompt}"));
+            } else {
+                args.push(flag.into());
+                args.push(prompt.into());
+            }
+            args.extend_from_slice(tail_rest);
+            return args;
+        }
+        args.push(flag.into());
     }
+    args.extend_from_slice(tail_rest);
+    // Positional prompt text must not select a host subcommand or session.
+    if (codex_command || prompt.starts_with('-')) && tail_rest.is_empty() {
+        args.push("--".into());
+    }
+    args.push(prompt.into());
     args
 }
 
@@ -97,7 +120,7 @@ impl AgentAdapter for CodexAdapter {
         auto_approve: bool,
         tail: &[String],
     ) -> Result<CommandSpec> {
-        let prompt = Some(require_prompt(self.id(), prompt)?);
+        let prompt = require_prompt(self.id(), prompt)?;
         let mut args = vec!["exec".into()];
         if auto_approve {
             args.push("--dangerously-bypass-approvals-and-sandbox".into());
@@ -111,7 +134,7 @@ impl AgentAdapter for CodexAdapter {
         auto_approve: bool,
         tail: &[String],
     ) -> Result<CommandSpec> {
-        let prompt = Some(require_prompt(self.id(), prompt)?);
+        let prompt = require_prompt(self.id(), prompt)?;
         let mut args = vec!["exec".into(), "resume".into(), "--last".into()];
         if auto_approve {
             args.push("--dangerously-bypass-approvals-and-sandbox".into());
@@ -161,7 +184,7 @@ impl AgentAdapter for ClaudeAdapter {
         auto_approve: bool,
         tail: &[String],
     ) -> Result<CommandSpec> {
-        let prompt = Some(require_prompt(self.id(), prompt)?);
+        let prompt = require_prompt(self.id(), prompt)?;
         let mut args = vec![];
         if auto_approve {
             args.push("--dangerously-skip-permissions".into());
@@ -198,7 +221,7 @@ impl AgentAdapter for AiderAdapter {
         auto_approve: bool,
         tail: &[String],
     ) -> Result<CommandSpec> {
-        let prompt = Some(require_prompt(self.id(), prompt)?);
+        let prompt = require_prompt(self.id(), prompt)?;
         let mut args = vec![];
         if auto_approve {
             args.push("--yes-always".into());
@@ -240,7 +263,7 @@ impl AgentAdapter for DshAdapter {
         auto_approve: bool,
         tail: &[String],
     ) -> Result<CommandSpec> {
-        let prompt = Some(require_prompt(self.id(), prompt)?);
+        let prompt = require_prompt(self.id(), prompt)?;
         let mut args = vec!["headless".into()];
         if auto_approve {
             args.extend(["--approval-policy".into(), "never".into()]);
@@ -260,7 +283,7 @@ impl AgentAdapter for DshAdapter {
                 .any(|arg| arg == flag || arg.split_once('=').is_some_and(|(key, _)| key == flag))
         };
         if !has_flag("--session-id") {
-            bail!("dsh requires an explicit session id to resume; pass -- --session-id <id>");
+            bail!("No exact DSH session is bound. Pass -a dsh -p \"Continue\" -- --session-id <id> or start a new task with cage run -c -a dsh -p \"Build\" -- --json");
         }
         self.build_command(prompt, auto_approve, tail)
     }
@@ -286,7 +309,7 @@ impl AgentAdapter for GeminiAdapter {
         auto_approve: bool,
         tail: &[String],
     ) -> Result<CommandSpec> {
-        let prompt = Some(require_prompt(self.id(), prompt)?);
+        let prompt = require_prompt(self.id(), prompt)?;
         let mut args = vec![];
         if auto_approve {
             args.extend(["--approval-mode".into(), "yolo".into()]);
@@ -336,7 +359,7 @@ impl AgentAdapter for OpenCodeAdapter {
         auto_approve: bool,
         tail: &[String],
     ) -> Result<CommandSpec> {
-        let prompt = Some(require_prompt(self.id(), prompt)?);
+        let prompt = require_prompt(self.id(), prompt)?;
         let mut args = vec!["run".into()];
         if auto_approve {
             args.push("--auto".into());
@@ -455,7 +478,7 @@ impl AgentAdapter for CustomAdapter {
     ) -> Result<CommandSpec> {
         if self.cfg.resume_args.is_empty() {
             bail!(
-                "Custom adapter '{}' does not configure resume_args in .cage.toml",
+                "Custom adapter '{}' does not configure resume_args in .cage.toml. Set resume_args or create a new task with cage run -c",
                 self.id
             );
         }
@@ -696,6 +719,57 @@ mod tests {
                 "{id}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn session_like_prompts_are_passed_as_data() -> Result<()> {
+        let _repo = TempRepo::new()?;
+        for (id, expected) in [
+            ("codex", vec!["exec", "--", "--continue"]),
+            ("claude", vec!["-p", "--", "--continue"]),
+            ("opencode", vec!["run", "--", "--continue"]),
+            ("dsh", vec!["headless", "--", "--continue"]),
+            ("gemini", vec!["--prompt=--continue"]),
+            ("aider", vec!["--message=--continue"]),
+        ] {
+            let adapter = resolve_adapter(Some(id), &[], &CageConfig::default())?;
+            let spec = adapter.build_command(Some("--continue"), false, &[])?;
+            assert_eq!(spec.args, expected, "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn prompt_flags_stay_before_passthrough_double_dash() -> Result<()> {
+        let _repo = TempRepo::new()?;
+        let tail = ["--model".into(), "m".into(), "--".into(), "file.rs".into()];
+        assert_eq!(
+            ClaudeAdapter
+                .build_command(Some("Build"), false, &tail)?
+                .args,
+            ["--model", "m", "-p", "--", "file.rs", "Build"]
+        );
+        assert_eq!(
+            ClaudeAdapter
+                .build_command(Some("--continue"), false, &tail)?
+                .args,
+            ["--model", "m", "-p", "--", "file.rs", "--continue"]
+        );
+        assert_eq!(
+            GeminiAdapter
+                .build_command(Some("Build"), false, &tail)?
+                .args,
+            ["--model", "m", "--prompt", "Build", "--", "file.rs"]
+        );
+        assert_eq!(
+            AiderAdapter.build_command(Some("-fix"), false, &tail)?.args,
+            ["--model", "m", "--message=-fix", "--", "file.rs"]
+        );
+        assert_eq!(
+            CodexAdapter.build_command(Some("fork"), false, &tail)?.args,
+            ["exec", "--model", "m", "--", "file.rs", "fork"]
+        );
         Ok(())
     }
 

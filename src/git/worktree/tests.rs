@@ -318,11 +318,76 @@ fn reserved_device_names_and_stems_are_safe_task_ids() -> Result<()> {
         ("co!n", "task-con"),
         ("com10", "com10"),
         ("lpt0", "lpt0"),
+        ("-foo", "foo"),
+        ("---bar", "bar"),
+        ("--", "task"),
+        ("-con", "task-con"),
     ] {
         let id = sanitize_id(raw);
         assert_eq!(id, expected, "{raw}");
         validate_id(&id)?;
     }
+    for invalid in ["-", "--", "-foo", "--all"] {
+        assert!(validate_new_id(invalid).is_err(), "{invalid}");
+        // Existing/legacy IDs remain readable so upgraded repos can still inspect and clean them.
+        assert!(validate_id(invalid).is_ok(), "{invalid}");
+    }
+    for invalid in ["", "Foo", "a/b", "con", "nul.txt"] {
+        assert!(validate_id(invalid).is_err(), "{invalid}");
+        assert!(validate_new_id(invalid).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
+#[test]
+fn load_resume_record_accepts_non_canonical_worktree_path() -> Result<()> {
+    let repo = TempRepo::new()?;
+    let ctx = discover(&repo.0)?;
+    run_git(
+        &repo.0,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "base",
+        ],
+    )?;
+    let path = create_worktree(&ctx, "canon", None)?;
+    let non_canonical = ctx.worktrees_dir.join("..").join("worktrees").join("canon");
+    assert_ne!(non_canonical, path);
+    assert_ne!(non_canonical.join(".git"), path.join(".git"));
+    let record = WorktreeRecord {
+        task: WorktreeMetadata {
+            id: "canon".into(),
+            branch: branch_name("canon"),
+            path: non_canonical,
+            port: 4000,
+            agent: None,
+            base_commit: None,
+            hydrated_copies: Vec::new(),
+        },
+        primary: PrimaryBinding::Unbound,
+        hydrated_symlinks: Vec::new(),
+        last_exit_code: None,
+        last_verify: None,
+        verify_fingerprint: None,
+        race: false,
+        killed: false,
+        has_run: false,
+        verify_cmd: None,
+        verify_timeout_secs: None,
+        last_error: None,
+        started_at_ms: None,
+        finished_at_ms: None,
+        sandbox_tier: None,
+    };
+    save_metadata(&ctx, &record)?;
+    assert_eq!(load_resume_record(&ctx, "canon")?.id, "canon");
     Ok(())
 }
 

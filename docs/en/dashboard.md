@@ -4,6 +4,8 @@
 
 `cage ui` and `cage run ... --ui` always load **every task** in `.cage/meta/` and sync cross-terminal task creation, state transitions (`RUN` / `VER` / `OK` / `ERR` / `KILL` / `IDLE`), and cleanups automatically.
 
+The terminal pane title shows the current or last executor. `r` follows the task's [primary agent and session](adapters.md), including after an independent review or a generic command. To bind an idle task for the first time, run `cage run <id> -a codex -p "Implement the feature"` in the shell.
+
 | View / Modal | Keys | Action |
 | --- | --- | --- |
 | Terminal | `j` / `↓`, `k` / `↑` | Select next or previous task (auto-tails `.cage/logs/<id>.log` at the real pane size). |
@@ -18,7 +20,7 @@
 | Terminal | `C` | Open the Compare picker for the selected task vs another task (`j`/`k`/arrows select, `Enter`/`C` confirms, `q`/`Esc` cancels. Requires at least two tasks). |
 | Compare | `j` / `k`, `↓` / `↑`, `PgUp` / `PgDn`, `Ctrl+u` / `Ctrl+d` | Scroll by 1 or 10 lines (`g` / `Home` top, `G` / `End` bottom. `n` / `]` next section, `N` / `[` previous section. `C` / `Esc` back to terminal). |
 | Terminal | `o` | Open the selected worktree in your desktop editor. |
-| Terminal | `m` | Open the Accept dialog (`m`/`Enter` merge, `s` squash, `p` toggle pruning other tasks). |
+| Terminal | `m` | Open the Accept dialog for the selected task only (`m`/`Enter` merge, `s` squash). Other tasks stay intact. |
 | Terminal | `c` | Clean the selected task (`f` toggles force discard of dirty/unmerged changes. `c`/`Enter` confirms). |
 | Main view | `q` / `Ctrl+C` | Leave the dashboard and keep background tasks running. |
 

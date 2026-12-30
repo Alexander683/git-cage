@@ -1,7 +1,7 @@
 //! Detached background worker subprocess (`cage __worker --job <path>`).
 
 use crate::{
-    adapter::CommandSpec,
+    adapter::{session::SessionPlan, CommandSpec},
     event::{TaskId, VerifyOutcome},
     git::{self, worktree},
     observer::verifier::{run_until_cancelled_sandboxed, DEFAULT_VERIFY_TIMEOUT},
@@ -35,6 +35,8 @@ fn default_verify_sandbox() -> bool {
 pub(crate) struct WorkerJob {
     pub id: TaskId,
     pub agent_label: String,
+    #[serde(default)]
+    pub session: SessionPlan,
     pub command: CommandSpec,
     pub extra_env: Vec<(String, String)>,
     pub verify_cmd: Option<String>,
@@ -50,7 +52,7 @@ pub(crate) struct WorkerJob {
     pub append_log: bool,
 }
 
-pub(crate) fn write_job(ctx: &git::RepoContext, job: &WorkerJob) -> Result<PathBuf> {
+fn write_job(ctx: &git::RepoContext, job: &WorkerJob) -> Result<PathBuf> {
     let path = worktree::worker_job_path(ctx, &job.id)?;
     fs::create_dir_all(path.parent().context("Missing locks directory")?)
         .context("Creating locks directory")?;
@@ -83,11 +85,48 @@ pub(crate) fn write_job(ctx: &git::RepoContext, job: &WorkerJob) -> Result<PathB
     Ok(path)
 }
 
-pub(crate) fn launch_worker(
-    ctx: &git::RepoContext,
-    job_path: &Path,
-    lease: worktree::TaskLease,
-) -> Result<()> {
+/// Own startup files until the worker takes over. A delayed ERR from a worker
+/// that already released its lease must never remove the next attempt's job.
+pub(crate) struct Startup<'a> {
+    ctx: &'a git::RepoContext,
+    id: String,
+    lease: Option<worktree::TaskLease>,
+    transition: Option<fs::File>,
+    job_path: Option<PathBuf>,
+}
+
+impl<'a> Startup<'a> {
+    pub(crate) fn new(ctx: &'a git::RepoContext, id: &str, lease: worktree::TaskLease) -> Self {
+        Self {
+            ctx,
+            id: id.to_owned(),
+            lease: Some(lease),
+            transition: None,
+            job_path: None,
+        }
+    }
+
+    pub(crate) fn launch(mut self, job: &WorkerJob) -> Result<()> {
+        let job_path = write_job(self.ctx, job)?;
+        self.job_path = Some(job_path.clone());
+        launch_worker(&mut self, &job_path)
+    }
+}
+
+impl Drop for Startup<'_> {
+    fn drop(&mut self) {
+        if self.lease.is_some() || self.transition.is_some() {
+            if let Some(path) = self.job_path.take() {
+                let _ = fs::remove_file(path);
+            }
+            let _ = worktree::cleanup_task_tmp_dir(self.ctx, &self.id);
+            let _ = worktree::remove_stop_sentinel(self.ctx, &self.id);
+        }
+    }
+}
+
+fn launch_worker(startup: &mut Startup<'_>, job_path: &Path) -> Result<()> {
+    let ctx = startup.ctx;
     let exe = std::env::current_exe().context("Locating cage binary")?;
     let mut command = Command::new(exe);
     command
@@ -109,8 +148,8 @@ pub(crate) fn launch_worker(
         use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
         command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
-    let transition = worktree::lock_lifecycle(ctx)?;
-    drop(lease);
+    startup.transition = Some(worktree::lock_lifecycle(ctx)?);
+    startup.lease.take();
     let mut child = {
         #[cfg(windows)]
         let _stdio_guard = windows_stdio::suppress_stdio_inheritance();
@@ -128,8 +167,8 @@ pub(crate) fn launch_worker(
     let mut line = String::new();
     let read = (|| -> Result<()> {
         stdout.read_line(&mut line)?;
-        drop(transition);
         if line.trim_end() == "LEASED" {
+            startup.transition.take();
             line.clear();
             stdout.read_line(&mut line)?;
         }
@@ -197,16 +236,10 @@ mod windows_stdio {
         INVALID_HANDLE_VALUE,
     };
 
-    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
-    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
-    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
     const STD_HANDLES: [u32; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
-
-    // windows-sys gates GetStdHandle on Win32_System_Console.
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetStdHandle(n_std_handle: u32) -> HANDLE;
-    }
 
     static LOCK: Mutex<()> = Mutex::new(());
 
@@ -323,11 +356,11 @@ fn run_worker_inner(
     let job_path = PathBuf::from(path);
     let data = fs::read(&job_path)
         .with_context(|| format!("Reading worker job {}", job_path.display()))?;
-    fs::remove_file(&job_path)
-        .with_context(|| format!("Removing worker job {}", job_path.display()))?;
     let job: WorkerJob = serde_json::from_slice(&data).context("Parsing worker job")?;
     let ctx = git::discover(&job.policy.repo_root).context("Discovering repository for worker")?;
     let lease = worktree::acquire_worker_lease(&ctx, &job.id)?;
+    fs::remove_file(&job_path)
+        .with_context(|| format!("Removing worker job {}", job_path.display()))?;
     write_handshake("LEASED\n");
     let id = job.id.clone();
     let cancelled =
@@ -343,14 +376,16 @@ fn run_worker_inner(
     };
     // Keep potentially slow temporary file cleanup under the task lease only.
     let cleanup = worktree::cleanup_task_tmp_dir(&ctx, &id);
-    let result = result.and(cleanup);
-    // No stop request can slip between this final check and lease release.
-    let transition = worktree::lock_lifecycle(&ctx)?;
-    if cancelled() {
-        let killed = worktree::record_task_killed(&ctx, &id);
-        worktree::remove_stop_sentinel(&ctx, &id)?;
-        killed?;
-    }
+    // Keep the task lease until even a failed final transition is recorded.
+    let transition = worktree::lock_lifecycle(&ctx);
+    let finish = match &transition {
+        Ok(_) if cancelled() => {
+            worktree::record_task_killed(&ctx, &id).and(worktree::remove_stop_sentinel(&ctx, &id))
+        }
+        Ok(_) => Ok(()),
+        Err(error) => Err(anyhow::anyhow!("{error:#}")),
+    };
+    let result = result.and(cleanup).and(finish);
     if let Err(ref err) = result {
         if *handshake_ok {
             worktree::record_task_error(&ctx, &id, &format!("{err:#}"))?;
@@ -393,7 +428,7 @@ fn run_job(
         .extra_env
         .iter()
         .any(|(key, _)| key == "CAGE_RACE_AGENT");
-    let acknowledge_start = |verify_cmd| -> Result<()> {
+    let acknowledge_start = |verify_cmd, started: bool| -> Result<()> {
         worktree::mark_run_started(
             ctx,
             id,
@@ -401,6 +436,7 @@ fn run_job(
             verify_cmd,
             job.verify_timeout_secs,
             race,
+            started && !matches!(job.session, SessionPlan::Independent),
         )?;
         write_handshake("OK\n");
         *handshake_ok = true;
@@ -408,7 +444,7 @@ fn run_job(
     };
     if cancelled() {
         // A stop during handoff belongs to this attempt, even on resume.
-        return acknowledge_start(job.verify_cmd);
+        return acknowledge_start(job.verify_cmd, false);
     }
     let sink: Option<Box<dyn Write + Send>> = if job.persist_logs {
         Some(Box::new(worktree::open_log_writer(
@@ -420,6 +456,7 @@ fn run_job(
     } else {
         None
     };
+    let (sink, capture) = super::session::observe(&job.session, &record.path, sink);
     push_tmp_env(&mut job.extra_env, job.policy.tmp_dir.as_deref());
     let verify_env = if job.verify_cmd.is_some() {
         job.command
@@ -442,18 +479,28 @@ fn run_job(
         scrollback: job.scrollback,
     };
     if cancelled() {
-        return acknowledge_start(job.verify_cmd);
+        return acknowledge_start(job.verify_cmd, false);
     }
     let (mut worker, mut guard) =
         spawn_sandboxed_worker(cfg, driver.as_ref(), &job.policy, sink, || {}, |_| {})
             .with_context(|| format!("Starting task {id}"))?;
-    acknowledge_start(job.verify_cmd.clone())?;
+    acknowledge_start(job.verify_cmd.clone(), true)?;
     let _ = worktree::record_task_sandbox_tier(ctx, id, actual_tier);
+    let mut captured = false;
+    let mut record_capture = || -> Result<()> {
+        if let Some(session_id) = capture.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            worktree::establish_session(ctx, id, Some(session_id))?;
+            captured = true;
+        }
+        Ok(())
+    };
     let code = loop {
+        record_capture()?;
         if cancelled() {
             let stopped = guard.terminate();
             let killed = worker.kill();
             let waited = worker.wait_timeout(Duration::from_secs(1));
+            record_capture()?;
             stopped.context("Stopping task process tree")?;
             if waited?.is_none() && worker.try_exit_code().is_none() {
                 killed.context("Stopping PTY child")?;
@@ -461,7 +508,10 @@ fn run_job(
             }
             return Ok(());
         }
-        let exited = worker.wait_timeout(WORKER_POLL)?;
+        let exited = worker.wait_timeout(WORKER_POLL);
+        // A final PTY read can deliver the ID even if the log sink then fails.
+        record_capture()?;
+        let exited = exited?;
         if worker.try_exit_code().is_some() {
             // Stop any grandchild holding ConPTY open before waiting for reader drain.
             let _ = guard.terminate();
@@ -473,6 +523,15 @@ fn run_job(
     guard.terminate()?;
     if cancelled() {
         return Ok(());
+    }
+    if code == 0 {
+        match job.session {
+            SessionPlan::Confirm(session_id) => {
+                worktree::establish_session(ctx, id, Some(session_id))?
+            }
+            SessionPlan::Observe(_) if !captured => worktree::establish_session(ctx, id, None)?,
+            _ => {}
+        }
     }
     let verify = job.verify_cmd.filter(|_| code == 0);
     worktree::record_task_running_exit(ctx, id, code, verify.is_some())?;

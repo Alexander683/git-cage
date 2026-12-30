@@ -1,4 +1,7 @@
-use super::run::{resolve_verify_extra_rw_paths, worktree_policy, VerifyOptions};
+use super::{
+    run::{resolve_verify_extra_rw_paths, worktree_policy, VerifyOptions},
+    Targets,
+};
 use crate::{
     config::{CageConfig, VerifyConfig},
     event::VerifyOutcome,
@@ -13,24 +16,14 @@ use anyhow::{bail, ensure, Context, Result};
 use std::{path::Path, time::Duration};
 
 pub(super) fn verify(
-    id: Option<String>,
-    all: bool,
+    targets: Targets,
     cmd: Option<String>,
     verify_timeout: Option<u64>,
     unsafe_verify: bool,
 ) -> Result<()> {
     let ctx = git::discover(Path::new("."))?;
     let config = CageConfig::load(&ctx.repo_root)?;
-    let ids = if all {
-        worktree::list_metadata(&ctx)?
-            .into_iter()
-            .map(|record| record.task.id)
-            .collect()
-    } else {
-        vec![worktree::sanitize_id(
-            &id.context("Specify a task ID or --all")?,
-        )]
-    };
+    let ids = targets.metadata_ids(&ctx)?;
     ensure!(!ids.is_empty(), "No tasks to verify");
     let shutdown = SignalShutdown::new()?;
     let mut failures = 0;
@@ -53,6 +46,7 @@ pub(super) fn verify(
             }
         }
     }
+    ensure!(!shutdown.interrupted(), "Interrupted by signal");
     ensure!(failures == 0, "Verification failed for {failures} task(s)");
     Ok(())
 }
@@ -98,14 +92,24 @@ fn verify_one(
         &cancelled,
     );
     let cleanup = worktree::cleanup_task_tmp_dir(ctx, id);
-    let transition = worktree::lock_lifecycle(ctx)?;
+    let transition = worktree::lock_lifecycle(ctx);
     let result = if cancelled() {
         Err(anyhow::anyhow!("Verification stopped"))
     } else {
         result
     };
-    worktree::remove_stop_sentinel(ctx, id)?;
-    let (outcome, fingerprint) = result.unwrap_or_else(worker::verification_error);
+    let cleanup = cleanup.and(match &transition {
+        Ok(_) => worktree::remove_stop_sentinel(ctx, id),
+        Err(error) => Err(anyhow::anyhow!("{error:#}")),
+    });
+    // A cleanup failure must never leave RUNNING on disk or bless a passing
+    // check. Preserve a stricter verdict such as STALE if one already exists.
+    let (outcome, fingerprint) = match (&cleanup, result) {
+        (Err(error), Ok((VerifyOutcome::Passed { .. }, _))) => {
+            worker::verification_error(anyhow::anyhow!("{error:#}"))
+        }
+        (_, result) => result.unwrap_or_else(worker::verification_error),
+    };
     record.verify_fingerprint = fingerprint;
     record.last_verify = Some(outcome);
     worktree::save_metadata(ctx, &record)?;

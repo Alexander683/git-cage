@@ -115,7 +115,7 @@ fn detached_worker_lifecycle_and_metadata() -> Result<()> {
     let mut args = vec![
         "run",
         "--no-sandbox",
-        "--name",
+        "-c",
         "detached",
         "--verify",
         verify_cmd,
@@ -212,7 +212,7 @@ fn stop_terminates_running_worker_and_reaps_process_tree() -> Result<()> {
         "sleep 30 & echo $! > child.pid; echo READY; wait",
         "powershell -NoProfile -Command Start-Sleep 30",
     );
-    let mut args = vec!["run", "--no-sandbox", "--name", "sleeper", "--", program];
+    let mut args = vec!["run", "--no-sandbox", "-c", "sleeper", "--", program];
     args.extend(sleep_args);
     repo.cage(&args)?;
     let ctx = git::discover(&repo.0)?;
@@ -253,7 +253,7 @@ fn stop_terminates_running_worker_and_reaps_process_tree() -> Result<()> {
         repo.cage(&[
             "run",
             "--no-sandbox",
-            "--name",
+            "-c",
             "symlink-stop",
             "--",
             "sh",
@@ -287,7 +287,7 @@ fn stop_cancels_verification_and_stops_all_active_tasks() -> Result<()> {
     let mut args = vec![
         "run",
         "--no-sandbox",
-        "--name",
+        "-c",
         "verifier",
         "--verify",
         verify_cmd,
@@ -320,7 +320,7 @@ fn stop_cancels_verification_and_stops_all_active_tasks() -> Result<()> {
     for name in ["all-a", "all-b"] {
         let (sleep_prog, sleep_args) =
             shell_cmd("sleep 30", "powershell -NoProfile -Command Start-Sleep 30");
-        let mut args = vec!["run", "--no-sandbox", "--name", name, "--", sleep_prog];
+        let mut args = vec!["run", "--no-sandbox", "-c", name, "--", sleep_prog];
         args.extend(sleep_args);
         repo.cage(&args)?;
     }
@@ -344,7 +344,7 @@ fn logs_follow_streams_live_and_ctrl_c_keeps_worker_alive() -> Result<()> {
         "echo ONE; sleep 0.3; echo TWO; sleep 0.3; echo THREE",
         "powershell -NoProfile -Command Write-Output ONE; Start-Sleep -Milliseconds 300; Write-Output TWO; Start-Sleep -Milliseconds 300; Write-Output THREE",
     );
-    let mut args = vec!["run", "--no-sandbox", "--name", "follow", "--", program];
+    let mut args = vec!["run", "--no-sandbox", "-c", "follow", "--", program];
     args.extend(stream_args);
     repo.cage(&args)?;
     let mut child = Command::new(CAGE)
@@ -389,7 +389,7 @@ fn logs_follow_streams_live_and_ctrl_c_keeps_worker_alive() -> Result<()> {
         repo.cage(&[
             "run",
             "--no-sandbox",
-            "--name",
+            "-c",
             "long-follow",
             "--",
             "sh",
@@ -460,7 +460,7 @@ args = ["-c", 'printf "%s:%s" "{prompt}" "$CAGE_RACE_AGENT" > info.txt']
     };
     repo.commit_config(config)?;
     let table = repo.cage(&[
-        "run", "--wait", "-a", "a,b", "-p", "go", "--name", "batch", "--base", &older,
+        "run", "--wait", "-a", "a,b", "-p", "go", "-c", "batch", "--base", &older,
     ])?;
     for (id, agent) in [("batch-a", "a"), ("batch-b", "b")] {
         let row = table
@@ -480,7 +480,7 @@ args = ["-c", 'printf "%s:%s" "{prompt}" "$CAGE_RACE_AGENT" > info.txt']
     assert_eq!(worktree::list_metadata(&ctx)?.len(), 2);
 
     let table = repo.cage(&[
-        "run", "--wait", "-a", "a,b", "-p", "go", "--name", "batch", "--base", &older,
+        "run", "--wait", "-a", "a,b", "-p", "go", "-c", "batch", "--base", &older,
     ])?;
     for id in ["batch-a-2", "batch-b-2"] {
         assert!(
@@ -491,7 +491,7 @@ args = ["-c", 'printf "%s:%s" "{prompt}" "$CAGE_RACE_AGENT" > info.txt']
     assert_eq!(worktree::list_metadata(&ctx)?.len(), 4);
 
     let table = repo.cage(&[
-        "run", "--wait", "-a", "a,a", "-p", "go", "--name", "dup", "--base", &older,
+        "run", "--wait", "-a", "a,a", "-p", "go", "-c", "dup", "--base", &older,
     ])?;
     for id in ["dup-a-1", "dup-a-2"] {
         assert!(
@@ -508,7 +508,7 @@ args = ["-c", 'printf "%s:%s" "{prompt}" "$CAGE_RACE_AGENT" > info.txt']
 
     let collision = repo.output(&[
         "run",
-        "--name",
+        "-c",
         "batch-a",
         "--no-sandbox",
         "--",
@@ -518,7 +518,7 @@ args = ["-c", 'printf "%s:%s" "{prompt}" "$CAGE_RACE_AGENT" > info.txt']
     assert!(!collision.status.success());
     let error = String::from_utf8(collision.stderr)?;
     assert!(
-        error.contains("already exists") && error.contains("cage run -r batch-a"),
+        error.contains("already exists") && error.contains("cage run batch-a -- git status"),
         "{error}"
     );
     assert_eq!(worktree::list_metadata(&ctx)?.len(), 6);
@@ -526,25 +526,20 @@ args = ["-c", 'printf "%s:%s" "{prompt}" "$CAGE_RACE_AGENT" > info.txt']
 }
 
 #[test]
-fn resume_hint_handles_leading_dash_task_ids() -> Result<()> {
+fn run_hints_guide_duplicate_and_unbound_tasks_and_reject_leading_dash_ids() -> Result<()> {
     let repo = temp_repo()?;
     let ctx = git::discover(&repo.0)?;
 
-    let first = repo.output(&[
-        "run",
-        "--name=-hint",
-        "--wait",
-        "--no-sandbox",
-        "--",
-        "git",
-        "status",
-        "--short",
-    ])?;
-    ensure!(first.status.success(), "{first:?}");
+    let bad = repo.output(&["create", "--", "-hint"])?;
+    assert!(!bad.status.success(), "{bad:?}");
+    assert!(String::from_utf8(bad.stderr)?.contains("cannot start with '-'"));
+
+    repo.cage(&["create", "hint"])?;
 
     let dup = repo.output(&[
         "run",
-        "--name=-hint",
+        "-c",
+        "hint",
         "--wait",
         "--no-sandbox",
         "--",
@@ -555,22 +550,22 @@ fn resume_hint_handles_leading_dash_task_ids() -> Result<()> {
     assert!(!dup.status.success(), "{dup:?}");
     let dup_err = String::from_utf8(dup.stderr)?;
     assert!(
-        dup_err.contains("already exists") && dup_err.contains("cage run --resume=-hint ..."),
+        dup_err.contains("already exists") && dup_err.contains("cage run hint -- git status"),
         "{dup_err}"
     );
 
-    let missing_agent = repo.output(&["run", "--resume=-hint", "--wait", "--no-sandbox"])?;
+    let missing_agent = repo.output(&["run", "hint", "--wait", "--no-sandbox"])?;
     assert!(!missing_agent.status.success(), "{missing_agent:?}");
     let missing_err = String::from_utf8(missing_agent.stderr)?;
     assert!(
-        missing_err.contains("cage run --resume=-hint --agent <name>")
-            && missing_err.contains("cage run --resume=-hint -- <cmd...>"),
+        missing_err.contains(r#"cage run hint -a codex -p "...""#)
+            && missing_err.contains("cage run hint -- git status"),
         "{missing_err}"
     );
 
     let resumed = repo.output(&[
         "run",
-        "--resume=-hint",
+        "hint",
         "--wait",
         "--no-sandbox",
         "--",
@@ -581,7 +576,9 @@ fn resume_hint_handles_leading_dash_task_ids() -> Result<()> {
     ensure!(resumed.status.success(), "{resumed:?}");
     let records = worktree::list_metadata(&ctx)?;
     assert_eq!(records.len(), 1);
-    assert_eq!(records[0].id, "-hint");
+    assert_eq!(records[0].id, "hint");
+    assert_eq!(records[0].agent.as_deref(), Some("generic"));
+    assert!(records[0].primary_agent().is_none());
     Ok(())
 }
 
@@ -625,14 +622,13 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
         "printf override"
     };
     let ctx = git::discover(&repo.0)?;
-    repo.cage(&["spawn", "empty"])?;
+    repo.cage(&["create", "empty"])?;
     let tree = ctx.worktrees_dir.join("empty");
 
     let output = repo.cage(&[
         "run",
         "--wait",
         "--no-sandbox",
-        "-r",
         "empty",
         "-a",
         "local",
@@ -647,6 +643,7 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
     assert_eq!(fs::read_to_string(tree.join("cmd.txt"))?, "BUILD:first");
     let record = worktree::load_metadata(&ctx, "empty")?.context("Missing record")?;
     assert_eq!(record.agent.as_deref(), Some("local"));
+    assert_eq!(record.primary_agent(), Some("local"));
     assert!(record.has_run && !record.killed);
     assert_eq!(record.verify_cmd.as_deref(), Some(verify_cat));
     assert_eq!(record.verify_timeout_secs, Some(9));
@@ -657,15 +654,7 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
         })
     );
 
-    let output = repo.cage(&[
-        "run",
-        "--wait",
-        "--no-sandbox",
-        "-r",
-        "empty",
-        "-p",
-        "second",
-    ])?;
+    let output = repo.cage(&["run", "--wait", "--no-sandbox", "empty", "-p", "second"])?;
     assert!(output.contains("RESUME:second"), "{output}");
     let record = worktree::load_metadata(&ctx, "empty")?.context("Missing record")?;
     assert_eq!(record.agent.as_deref(), Some("local"));
@@ -682,12 +671,17 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
     assert!(log.contains("BUILD:first") && log.contains("RESUME:second"));
     assert!(!log.contains("--- cage resume ---"));
 
+    let rejected = repo.output(&["run", "empty", "-a", "other", "-p", "third"])?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--one-shot"));
+    assert_eq!(fs::read_to_string(tree.join("cmd.txt"))?, "RESUME:second");
+
     let output = repo.cage(&[
         "run",
         "--wait",
         "--no-sandbox",
-        "-r",
         "empty",
+        "--one-shot",
         "-a",
         "other",
         "-p",
@@ -696,6 +690,7 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
     assert!(output.contains("OTHER:third"), "{output}");
     let record = worktree::load_metadata(&ctx, "empty")?.context("Missing record")?;
     assert_eq!(record.agent.as_deref(), Some("other"));
+    assert_eq!(record.primary_agent(), Some("local"));
     assert_eq!(
         record.last_verify,
         Some(VerifyOutcome::Passed {
@@ -707,7 +702,6 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
         "run",
         "--wait",
         "--no-sandbox",
-        "-r",
         "empty",
         "-a",
         "local",
@@ -719,10 +713,12 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
         "2",
     ])?;
     assert!(
-        output.contains("BUILD:fourth") && output.contains("override"),
+        output.contains("RESUME:fourth") && output.contains("override"),
         "{output}"
     );
     let record = worktree::load_metadata(&ctx, "empty")?.context("Missing record")?;
+    assert_eq!(record.agent.as_deref(), Some("local"));
+    assert_eq!(record.primary_agent(), Some("local"));
     assert_eq!(record.verify_cmd.as_deref(), Some(verify_override));
     assert_eq!(record.verify_timeout_secs, Some(2));
     assert_eq!(
@@ -732,15 +728,7 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
         })
     );
 
-    let output = repo.cage(&[
-        "run",
-        "--wait",
-        "--no-sandbox",
-        "-r",
-        "empty",
-        "-p",
-        "fifth",
-    ])?;
+    let output = repo.cage(&["run", "--wait", "--no-sandbox", "empty", "-p", "fifth"])?;
     assert!(output.contains("RESUME:fifth"), "{output}");
     assert_eq!(fs::read_to_string(tree.join("cmd.txt"))?, "RESUME:fifth");
     let record = worktree::load_metadata(&ctx, "empty")?.context("Missing record")?;
@@ -755,7 +743,7 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
 
     let collision = repo.output(&[
         "run",
-        "--name",
+        "-c",
         "empty",
         "--no-sandbox",
         "--",
@@ -765,7 +753,7 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
     assert!(!collision.status.success());
     let error = String::from_utf8(collision.stderr)?;
     assert!(
-        error.contains("already exists") && error.contains("cage run -r empty"),
+        error.contains("already exists") && error.contains("cage run empty -- git status"),
         "{error}"
     );
     Ok(())
@@ -774,7 +762,7 @@ args = ["-c", 'printf "OTHER:%s" "{prompt}" > cmd.txt; cat cmd.txt']
 #[test]
 fn prompt_requirement_and_auto_approve_guard() -> Result<()> {
     let repo = temp_repo()?;
-    let output = repo.output(&["run", "--name", "needs-prompt", "-a", "codex"])?;
+    let output = repo.output(&["run", "-c", "needs-prompt", "-a", "codex"])?;
     assert!(!output.status.success());
     let error = String::from_utf8(output.stderr)?;
     assert!(error.contains("requires a non-empty prompt"), "{error}");
@@ -827,7 +815,7 @@ prompt_flag = "-p"
     commit_helper_and_config(&repo, &adapter_helpers, guard_config)?;
     let output = repo.output(&[
         "run",
-        "--name",
+        "-c",
         "blank",
         "--no-sandbox",
         "-a",
@@ -844,7 +832,7 @@ prompt_flag = "-p"
         "run",
         "--wait",
         "--no-sandbox",
-        "--name",
+        "-c",
         "generic-ok",
         "--",
         program,
@@ -863,7 +851,7 @@ prompt_flag = "-p"
 
     let output = repo.output(&[
         "run",
-        "--name",
+        "-c",
         "guard-fail",
         "--no-sandbox",
         "-a",
@@ -890,7 +878,7 @@ prompt_flag = "-p"
         "local",
         "-p",
         "hello",
-        "--name",
+        "-c",
         "allowed",
     ])?;
     ensure!(output.status.success(), "{output:?}");
@@ -911,7 +899,7 @@ prompt_flag = "-p"
 fn accept_lock_serializes_and_rejects_symlink() -> Result<()> {
     let repo = temp_repo()?;
     let ctx = git::discover(&repo.0)?;
-    repo.cage(&["spawn", "alpha"])?;
+    repo.cage(&["create", "alpha"])?;
     let tree = ctx.worktrees_dir.join("alpha");
     fs::write(tree.join("solution"), "result")?;
 
@@ -939,7 +927,7 @@ fn accept_lock_serializes_and_rejects_symlink() -> Result<()> {
 
     #[cfg(unix)]
     {
-        repo.cage(&["spawn", "beta"])?;
+        repo.cage(&["create", "beta"])?;
         let accept_lock = ctx.cage_dir.join("accept.lock");
         let _ = fs::remove_file(&accept_lock);
         let target = repo.0.join("target");
@@ -962,7 +950,7 @@ fn worker_startup_failure_rolls_back_new_worktree() -> Result<()> {
     let output = repo.output(&[
         "run",
         "--no-sandbox",
-        "--name",
+        "-c",
         "broken",
         "--",
         "git",
@@ -987,7 +975,7 @@ fn stop_at_pty_or_verifier_exit_wins_over_success() -> Result<()> {
         let sentinel = worktree::stop_path(&ctx, id)?;
         #[cfg(unix)]
         let sentinel_str = sentinel.to_str().context("Invalid stop path")?;
-        let mut args = vec!["run", "--no-sandbox", "--name", id, "--wait"];
+        let mut args = vec!["run", "--no-sandbox", "-c", id, "--wait"];
         #[cfg(unix)]
         let (cmd, check) = match id {
             "exit-stop" => (": > \"$1\"", None),
@@ -1032,7 +1020,7 @@ fn resume_inherits_timeout_even_when_first_run_had_no_check() -> Result<()> {
     repo.cage(&[
         "run",
         "--wait",
-        "--name",
+        "-c",
         "delayed",
         "--verify-timeout",
         "7",
@@ -1044,7 +1032,7 @@ fn resume_inherits_timeout_even_when_first_run_had_no_check() -> Result<()> {
     assert!(record.verify_cmd.is_none());
     assert_eq!(record.verify_timeout_secs, Some(7));
     repo.commit_config("[verify]\ncommand='echo checked'\ntimeout_secs=17\n")?;
-    repo.cage(&["run", "--wait", "-r", "delayed", "--", "git", "--version"])?;
+    repo.cage(&["run", "--wait", "delayed", "--", "git", "--version"])?;
     let record = wait_inactive(&ctx, "delayed")?;
     assert_eq!(record.verify_timeout_secs, Some(7));
     assert_eq!(
@@ -1056,7 +1044,6 @@ fn resume_inherits_timeout_even_when_first_run_had_no_check() -> Result<()> {
     repo.cage(&[
         "run",
         "--wait",
-        "-r",
         "delayed",
         "--verify-timeout",
         "4",
@@ -1109,7 +1096,7 @@ args = ["-c", 'printf "%s" "{prompt}" > prompt.txt']
         "--wait",
         "-a",
         "echoer",
-        "--name",
+        "-c",
         "from-file",
         "--prompt-file",
         prompt_file.to_str().context("Non-UTF-8 prompt path")?,
@@ -1142,7 +1129,7 @@ args = ["-c", 'printf "%s" "{prompt}" > prompt.txt']
             "--wait",
             "-a",
             "echoer",
-            "--name",
+            "-c",
             "from-p-dash",
             "-p",
             "-",
@@ -1162,7 +1149,7 @@ args = ["-c", 'printf "%s" "{prompt}" > prompt.txt']
             "--wait",
             "-a",
             "echoer",
-            "--name",
+            "-c",
             "from-file-dash",
             "--prompt-file",
             "-",
@@ -1182,7 +1169,7 @@ args = ["-c", 'printf "%s" "{prompt}" > prompt.txt']
         "run",
         "-a",
         "echoer",
-        "--name",
+        "-c",
         "blank-file",
         "--prompt-file",
         blank_file.to_str().context("Non-UTF-8 blank path")?,
@@ -1191,14 +1178,14 @@ args = ["-c", 'printf "%s" "{prompt}" > prompt.txt']
     assert!(String::from_utf8_lossy(&blank_out.stderr).contains("empty or whitespace-only"));
 
     let blank_stdin = run_with_stdin(
-        &["run", "-a", "echoer", "--name", "blank-stdin", "-p", "-"],
+        &["run", "-a", "echoer", "-c", "blank-stdin", "-p", "-"],
         " \n\t",
     )?;
     assert!(!blank_stdin.status.success());
     assert!(String::from_utf8_lossy(&blank_stdin.stderr).contains("empty or whitespace-only"));
 
     for flag in [vec!["-p", "-"], vec!["--prompt-file", "-"]] {
-        let mut args = vec!["run", "-a", "echoer", "--ui"];
+        let mut args = vec!["run", "-c", "-a", "echoer", "--ui"];
         args.extend(flag);
         let ui_conflict = repo.output(&args)?;
         assert!(!ui_conflict.status.success());
@@ -1240,15 +1227,7 @@ args = ["-c", "echo b"]
     let ctx = git::discover(&repo.0)?;
 
     let (program, hi_args) = shell_cmd("echo hi", "echo hi");
-    let mut args = vec![
-        "run",
-        "--json",
-        "--no-sandbox",
-        "--name",
-        "one",
-        "--",
-        program,
-    ];
+    let mut args = vec!["run", "--json", "--no-sandbox", "-c", "one", "--", program];
     args.extend(hi_args);
     let single: serde_json::Value = serde_json::from_str(&repo.cage(&args)?)?;
     let single_arr = single.as_array().context("Expected JSON array")?;
@@ -1268,7 +1247,7 @@ args = ["-c", "echo b"]
     wait_inactive(&ctx, "one")?;
 
     let multi: serde_json::Value = serde_json::from_str(
-        &repo.cage(&["run", "--json", "-a", "a,b", "-p", "go", "--name", "race"])?,
+        &repo.cage(&["run", "--json", "-a", "a,b", "-p", "go", "-c", "race"])?,
     )?;
     let multi_arr = multi.as_array().context("Expected JSON array")?;
     assert_eq!(multi_arr.len(), 2);
@@ -1294,7 +1273,7 @@ args = ["-c", "echo b"]
         "run",
         "--json",
         "--no-sandbox",
-        "--name",
+        "-c",
         "quiet",
         "--",
         program,
@@ -1305,7 +1284,7 @@ args = ["-c", "echo b"]
     wait_inactive(&ctx, "quiet")?;
 
     for conflict in ["--ui", "--plain", "--raw"] {
-        let out = repo.output(&["run", "--json", conflict, "--", "git", "--version"])?;
+        let out = repo.output(&["run", "-c", "--json", conflict, "--", "git", "--version"])?;
         assert!(!out.status.success(), "{conflict} should fail");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(conflict), "{stderr}");
@@ -1317,7 +1296,7 @@ args = ["-c", "echo b"]
 fn last_error_visible_in_list_and_json() -> Result<()> {
     let repo = temp_repo()?;
     let ctx = git::discover(&repo.0)?;
-    repo.cage(&["spawn", "errored"])?;
+    repo.cage(&["create", "errored"])?;
     worktree::record_task_error(&ctx, "errored", "worker boom")?;
 
     let table = repo.cage(&["list"])?;

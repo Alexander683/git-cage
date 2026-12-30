@@ -20,7 +20,7 @@ fn automatic_pass_expires_before_snapshot_and_recheck_allows_accept() -> Result<
     let (repo, ctx) = fixture()?;
     repo.cage(&[
         "run",
-        "--name",
+        "-c",
         "winner",
         "--wait",
         "--verify",
@@ -62,7 +62,7 @@ fn failed_check_requires_explicit_override_and_never_bypasses_lease() -> Result<
     let (repo, ctx) = fixture()?;
     let out = repo.output(&[
         "run",
-        "--name",
+        "-c",
         "bad",
         "--wait",
         "--verify",
@@ -90,7 +90,7 @@ fn failed_check_requires_explicit_override_and_never_bypasses_lease() -> Result<
 #[test]
 fn reject_stopped_failed_incomplete_and_legacy_pass_results() -> Result<()> {
     let (repo, ctx) = fixture()?;
-    repo.cage(&["spawn", "alpha"])?;
+    repo.cage(&["create", "alpha"])?;
     let mut record = worktree::load_metadata(&ctx, "alpha")?.context("Missing alpha")?;
     fs::write(record.path.join("file"), "keep")?;
     record.has_run = true;
@@ -104,7 +104,7 @@ fn reject_stopped_failed_incomplete_and_legacy_pass_results() -> Result<()> {
         record.last_exit_code = code;
         record.last_error = error.map(String::from);
         worktree::save_metadata(&ctx, &record)?;
-        let err = worktree::accept_worktree(&ctx, "alpha", false, false, false)
+        let err = worktree::accept_worktree(&ctx, "alpha", false, false)
             .unwrap_err()
             .to_string();
         assert!(
@@ -138,7 +138,7 @@ fn verification_command_cannot_bless_its_own_edits() -> Result<()> {
     let (repo, _) = fixture()?;
     let out = repo.output(&[
         "run",
-        "--name",
+        "-c",
         "mutate",
         "--wait",
         "--verify",
