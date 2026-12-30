@@ -22,7 +22,7 @@ pub(super) struct Actions {
     next_id: u64,
     pending_diff: Option<(u64, TaskId, bool)>,
     pending_compare: Option<(u64, TaskId, TaskId)>,
-    pending_verify: Vec<u64>,
+    pending_verify: Vec<(u64, TaskId)>,
     pending_blocking_id: Option<u64>,
 }
 
@@ -57,6 +57,13 @@ impl Actions {
             DashboardAction::LoadDiff { .. } => None,
             DashboardAction::LoadCompare { .. } => None,
             DashboardAction::VerifyTask(task_id) => {
+                if self
+                    .pending_verify
+                    .iter()
+                    .any(|(_, pending)| pending == task_id)
+                {
+                    return Ok(());
+                }
                 if manager.get(task_id).is_some_and(ManagedTask::is_active) {
                     state.status_message =
                         Some(format!("Task '{task_id}' is still running or verifying."));
@@ -121,7 +128,10 @@ impl Actions {
         } else {
             None
         };
-        let is_verify = matches!(&action, DashboardAction::VerifyTask(_));
+        let pending_verify = match &action {
+            DashboardAction::VerifyTask(task_id) => Some(task_id.clone()),
+            _ => None,
+        };
         let id = self.next_id;
         self.next_id = id
             .checked_add(1)
@@ -133,8 +143,8 @@ impl Actions {
             self.pending_diff = Some((id, task_id, include_untracked));
         } else if let Some((task_a, task_b)) = pending_compare {
             self.pending_compare = Some((id, task_a, task_b));
-        } else if is_verify {
-            self.pending_verify.push(id);
+        } else if let Some(task_id) = pending_verify {
+            self.pending_verify.push((id, task_id));
         } else if let Some(message) = message {
             self.pending_blocking_id = Some(id);
             state.status_message = Some(message.into());
@@ -193,9 +203,15 @@ impl Actions {
                 } else if let Some(index) = self
                     .pending_verify
                     .iter()
-                    .position(|pending| *pending == id)
+                    .position(|(pending, _)| *pending == id)
                 {
-                    self.pending_verify.swap_remove(index);
+                    let (_, task_id) = self.pending_verify.swap_remove(index);
+                    if state
+                        .selected_task(manager.tasks())
+                        .is_none_or(|task| task.id != task_id)
+                    {
+                        return Ok(None);
+                    }
                 } else {
                     return Ok(None);
                 }
@@ -241,6 +257,40 @@ mod tests {
     use crate::{
         git::tests::TempRepo, runner::test_support::dashboard_tasks, sandbox::SandboxTier,
     };
+
+    #[test]
+    fn delayed_verification_reply_cannot_replace_another_tasks_status() -> Result<()> {
+        let repo = TempRepo::new()?;
+        let mut manager = dashboard_tasks(&repo)?;
+        let mut state = AppState::new(SandboxTier::Disabled);
+        let (send, requests) = mpsc::channel();
+        let (replies, recv) = mpsc::channel();
+        let mut actions = Actions::new(send, recv);
+        let verify = DashboardAction::VerifyTask("idle".into());
+        state.selected = 1;
+        actions.start(verify.clone(), &manager, &mut state)?;
+        let request = requests.try_recv()?;
+        actions.start(verify.clone(), &manager, &mut state)?;
+        state.selected = 0;
+        state.status_message = Some("live is running".into());
+        replies.send(ActionReply {
+            id: request.id,
+            outcome: Err(anyhow!("missing check")),
+        })?;
+        assert!(actions.poll(&mut state, &mut manager)?.is_none());
+        assert_eq!(state.status_message.as_deref(), Some("live is running"));
+        assert!(requests.try_recv().is_err());
+
+        state.selected = 1;
+        actions.start(verify, &manager, &mut state)?;
+        replies.send(ActionReply {
+            id: requests.try_recv()?.id,
+            outcome: Ok(ActionOutcome::Message("checking idle".into())),
+        })?;
+        assert!(actions.poll(&mut state, &mut manager)?.is_none());
+        assert_eq!(state.status_message.as_deref(), Some("checking idle"));
+        Ok(())
+    }
 
     #[test]
     fn accept_checks_only_the_confirmed_task_and_waits_for_its_reply() -> Result<()> {
