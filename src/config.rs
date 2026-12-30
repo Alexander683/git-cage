@@ -184,7 +184,7 @@ symlink = []
 # [adapters.local]
 # program = "my-agent"
 # args = ["run"]
-# Set resume_args to let cage run -r and the dashboard follow-up prompt continue a session.
+# Set resume_args to let cage run <id> and the dashboard follow-up prompt continue a session.
 # resume_args = ["resume"]
 # By default the prompt is positional. Set prompt_flag to pass it after a flag,
 # or put {prompt} in args to control its placement (takes priority).

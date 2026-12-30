@@ -18,12 +18,14 @@ pub use locks::{
     remove_stop_sentinel, stop_path, stop_sentinel_exists, worker_job_path, TaskLease,
 };
 pub use logs::{log_path, open_log_writer, read_log, TaskLogWriter};
+pub(crate) use store::{
+    establish_session, mark_run_started, record_task_sandbox_tier, record_verification_result,
+};
 pub use store::{
     format_duration_ms, list_metadata, load_metadata, mark_task_started, now_unix_ms,
     record_task_error, record_task_killed, record_task_running_exit, record_task_verify,
-    save_metadata, WorktreeMetadata, WorktreeRecord,
+    save_metadata, PrimaryBinding, PrimarySession, WorktreeMetadata, WorktreeRecord,
 };
-pub(crate) use store::{mark_run_started, record_task_sandbox_tier, record_verification_result};
 use store::{metadata_files, metadata_path};
 
 use super::{

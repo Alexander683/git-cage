@@ -1,7 +1,7 @@
 //! Detached background worker subprocess (`cage __worker --job <path>`).
 
 use crate::{
-    adapter::CommandSpec,
+    adapter::{session::SessionPlan, CommandSpec},
     event::{TaskId, VerifyOutcome},
     git::{self, worktree},
     observer::verifier::{run_until_cancelled_sandboxed, DEFAULT_VERIFY_TIMEOUT},
@@ -35,6 +35,8 @@ fn default_verify_sandbox() -> bool {
 pub(crate) struct WorkerJob {
     pub id: TaskId,
     pub agent_label: String,
+    #[serde(default)]
+    pub session: SessionPlan,
     pub command: CommandSpec,
     pub extra_env: Vec<(String, String)>,
     pub verify_cmd: Option<String>,
@@ -197,16 +199,10 @@ mod windows_stdio {
         INVALID_HANDLE_VALUE,
     };
 
-    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
-    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
-    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
     const STD_HANDLES: [u32; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
-
-    // windows-sys gates GetStdHandle on Win32_System_Console.
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetStdHandle(n_std_handle: u32) -> HANDLE;
-    }
 
     static LOCK: Mutex<()> = Mutex::new(());
 
@@ -393,7 +389,7 @@ fn run_job(
         .extra_env
         .iter()
         .any(|(key, _)| key == "CAGE_RACE_AGENT");
-    let acknowledge_start = |verify_cmd| -> Result<()> {
+    let acknowledge_start = |verify_cmd, started: bool| -> Result<()> {
         worktree::mark_run_started(
             ctx,
             id,
@@ -401,6 +397,7 @@ fn run_job(
             verify_cmd,
             job.verify_timeout_secs,
             race,
+            started && !matches!(job.session, SessionPlan::Independent),
         )?;
         write_handshake("OK\n");
         *handshake_ok = true;
@@ -408,7 +405,7 @@ fn run_job(
     };
     if cancelled() {
         // A stop during handoff belongs to this attempt, even on resume.
-        return acknowledge_start(job.verify_cmd);
+        return acknowledge_start(job.verify_cmd, false);
     }
     let sink: Option<Box<dyn Write + Send>> = if job.persist_logs {
         Some(Box::new(worktree::open_log_writer(
@@ -420,6 +417,7 @@ fn run_job(
     } else {
         None
     };
+    let (sink, capture) = super::session::observe(&job.session, &record.path, sink);
     push_tmp_env(&mut job.extra_env, job.policy.tmp_dir.as_deref());
     let verify_env = if job.verify_cmd.is_some() {
         job.command
@@ -442,14 +440,23 @@ fn run_job(
         scrollback: job.scrollback,
     };
     if cancelled() {
-        return acknowledge_start(job.verify_cmd);
+        return acknowledge_start(job.verify_cmd, false);
     }
     let (mut worker, mut guard) =
         spawn_sandboxed_worker(cfg, driver.as_ref(), &job.policy, sink, || {}, |_| {})
             .with_context(|| format!("Starting task {id}"))?;
-    acknowledge_start(job.verify_cmd.clone())?;
+    acknowledge_start(job.verify_cmd.clone(), true)?;
     let _ = worktree::record_task_sandbox_tier(ctx, id, actual_tier);
+    let mut captured = false;
+    let mut record_capture = || -> Result<()> {
+        if let Some(session_id) = capture.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            worktree::establish_session(ctx, id, Some(session_id))?;
+            captured = true;
+        }
+        Ok(())
+    };
     let code = loop {
+        record_capture()?;
         if cancelled() {
             let stopped = guard.terminate();
             let killed = worker.kill();
@@ -471,8 +478,20 @@ fn run_job(
         }
     };
     guard.terminate()?;
+    // wait_timeout also waits for PTY drain. Fast commands can deliver their
+    // complete header during the final wait.
+    record_capture()?;
     if cancelled() {
         return Ok(());
+    }
+    if code == 0 {
+        match job.session {
+            SessionPlan::Confirm(session_id) => {
+                worktree::establish_session(ctx, id, Some(session_id))?
+            }
+            SessionPlan::Observe(_) if !captured => worktree::establish_session(ctx, id, None)?,
+            _ => {}
+        }
     }
     let verify = job.verify_cmd.filter(|_| code == 0);
     worktree::record_task_running_exit(ctx, id, code, verify.is_some())?;

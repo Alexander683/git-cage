@@ -86,6 +86,7 @@ fn conflict_radar_detects_overlapping_edits_and_updates_ui_state() -> Result<()>
                 last_verify: None,
                 hydrated_symlinks: vec!["linked".into()],
                 killed: false,
+                primary: Default::default(),
                 has_run: false,
                 verify_cmd: None,
                 verify_timeout_secs: None,

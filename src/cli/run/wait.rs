@@ -204,7 +204,10 @@ fn report_task_failure(id: &str, record: &WorktreeRecord) -> Result<()> {
             bail!("Verify failed with exit code {exit_code}");
         }
         Some(VerifyOutcome::Stale) => {
-            bail!("Verification is STALE. Check worktree changes and run cage verify {id}")
+            bail!(
+                "Verification is STALE. Check worktree changes and run cage verify {}",
+                worktree::id_arg(id)
+            )
         }
         Some(VerifyOutcome::Running) => bail!("Verification was interrupted"),
         Some(VerifyOutcome::Pending) | None => bail!("Verification did not finish"),
@@ -280,6 +283,7 @@ mod tests {
                 verify_fingerprint: None,
                 last_verify: None,
                 killed: false,
+                primary: Default::default(),
                 has_run: true,
                 verify_cmd: None,
                 verify_timeout_secs: None,

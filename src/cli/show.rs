@@ -180,11 +180,11 @@ fn format_detail(detail: &TaskDetailJson) -> String {
 
 pub(super) fn show(id: &str, json: bool) -> Result<()> {
     let ctx = git::discover(Path::new("."))?;
-    let id = worktree::sanitize_id(id);
+    worktree::validate_id(id)?;
     let mut record =
-        worktree::load_metadata(&ctx, &id)?.with_context(|| format!("Unknown task '{id}'"))?;
+        worktree::load_metadata(&ctx, id)?.with_context(|| format!("Unknown task '{id}'"))?;
     record.refresh_verification();
-    let active = worktree::is_task_active(&ctx, &id)?;
+    let active = worktree::is_task_active(&ctx, id)?;
     let worktree_exists = record.path.try_exists().context("Checking task worktree")?;
     let current_head = if worktree_exists {
         git::run_git(&record.path, &["rev-parse", "HEAD"]).ok()
@@ -196,7 +196,7 @@ pub(super) fn show(id: &str, json: bool) -> Result<()> {
     } else {
         None
     };
-    let log_exists = worktree::log_path(&ctx, &id)
+    let log_exists = worktree::log_path(&ctx, id)
         .ok()
         .is_some_and(|path| path.is_file());
     let detail = build_detail(

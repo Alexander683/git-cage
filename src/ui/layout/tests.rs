@@ -57,6 +57,7 @@ fn tailer_renders_saved_ansi_and_verification() -> Result<()> {
             verify_fingerprint: None,
             last_verify: Some(outcome.clone()),
             killed: false,
+            primary: Default::default(),
             has_run: true,
             verify_cmd: Some("check".into()),
             verify_timeout_secs: Some(30),

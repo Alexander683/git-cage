@@ -136,6 +136,7 @@ pub struct ManagedTask {
     excluded_paths: Vec<PathBuf>,
     pub id: TaskId,
     pub agent: Option<String>,
+    pub primary_agent: Option<String>,
     pub branch: String,
     pub base_commit: Option<String>,
     pub worktree_path: PathBuf,
@@ -156,6 +157,7 @@ impl ManagedTask {
         Self {
             excluded_paths: meta.hydrated_copies,
             id: meta.id,
+            primary_agent: None,
             agent: meta.agent,
             branch: meta.branch,
             base_commit: meta.base_commit,
@@ -240,6 +242,7 @@ impl TaskManager {
         for snapshot in snapshots {
             let record = &snapshot.record;
             let mut task = ManagedTask::from_metadata(record.task.clone());
+            task.primary_agent = record.primary_agent().map(str::to_owned);
             task.excluded_paths
                 .extend_from_slice(&record.hydrated_symlinks);
             task.worktree_exists = snapshot.worktree_exists;
@@ -272,7 +275,13 @@ impl TaskManager {
     }
 
     pub fn register_existing_worktree(&mut self, meta: WorktreeMetadata) {
-        self.tasks.push(ManagedTask::from_metadata(meta));
+        let mut task = ManagedTask::from_metadata(meta);
+        task.primary_agent = task
+            .agent
+            .as_ref()
+            .filter(|name| *name != "generic")
+            .cloned();
+        self.tasks.push(task);
     }
 
     pub fn tasks(&self) -> &[ManagedTask] {

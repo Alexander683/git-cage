@@ -142,9 +142,9 @@ pub(super) fn list(json: bool, fast: bool) -> Result<()> {
 
 pub(super) fn diff(id: &str, stat: bool, include_untracked: bool) -> Result<()> {
     let ctx = git::discover(Path::new("."))?;
-    let id = worktree::sanitize_id(id);
-    let record = worktree::load_metadata(&ctx, &id)?;
-    let fallback = ctx.worktrees_dir.join(&id);
+    worktree::validate_id(id)?;
+    let record = worktree::load_metadata(&ctx, id)?;
+    let fallback = ctx.worktrees_dir.join(id);
     let path = record.as_ref().map_or(&fallback, |task| &task.path);
     ensure!(
         path.is_dir(),
@@ -210,11 +210,11 @@ fn write_and_flush(stdout: &mut impl Write, bytes: &[u8], context: &str) -> Resu
 
 pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> Result<()> {
     let ctx = git::discover(Path::new("."))?;
-    let id = worktree::sanitize_id(id);
-    let initial = worktree::read_log(&ctx, &id)?;
+    worktree::validate_id(id)?;
+    let initial = worktree::read_log(&ctx, id)?;
     let exists = initial.is_some()
-        || worktree::load_metadata(&ctx, &id)?.is_some()
-        || ctx.worktrees_dir.join(&id).is_dir();
+        || worktree::load_metadata(&ctx, id)?.is_some()
+        || ctx.worktrees_dir.join(id).is_dir();
     if !follow {
         if let Some(bytes) = initial {
             let output = if plain {
@@ -236,7 +236,7 @@ pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> 
         return Ok(());
     }
     ensure!(exists, "Unknown task '{id}'");
-    let log_path = worktree::log_path(&ctx, &id)?;
+    let log_path = worktree::log_path(&ctx, id)?;
     let mut stdout = io::stdout();
     let mut filter = PlainTextFilter::new();
     let mut tracker = if let Some(bytes) = initial {
@@ -257,7 +257,7 @@ pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> 
             write_and_flush(&mut stdout, output, "Writing task log")?;
         }
         LogTracker::from_content(&bytes)
-    } else if !worktree::is_task_active(&ctx, &id)? {
+    } else if !worktree::is_task_active(&ctx, id)? {
         println!("No logs recorded for task '{id}'.");
         return Ok(());
     } else {
@@ -271,7 +271,7 @@ pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> 
             }
             return Ok(());
         }
-        let active = worktree::is_task_active(&ctx, &id)?;
+        let active = worktree::is_task_active(&ctx, id)?;
         match tracker.poll(&log_path)? {
             LogUpdate::Appended(bytes) => {
                 let output = if plain { filter.feed(&bytes) } else { bytes };
@@ -368,8 +368,8 @@ pub(super) fn clean(targets: super::Targets, force: bool, dry_run: bool, json: b
 }
 
 pub(super) fn open_task(ctx: &RepoContext, id: &str, preferred: Option<&str>) -> Result<String> {
-    let id = worktree::sanitize_id(id);
-    let path = worktree::task_path(ctx, &id)?;
+    worktree::validate_id(id)?;
+    let path = worktree::task_path(ctx, id)?;
     let editor = open_in_editor(&path, preferred)?;
     Ok(format!("Opened {id} in {editor} ({})", path.display()))
 }
@@ -439,10 +439,10 @@ pub(super) fn doctor() -> Result<()> {
     }
     if !has_agent {
         println!(
-            "  No agent CLI found; raw passthrough `cage run --wait -- <cmd...>` works without one."
+            "  No agent CLI found; raw passthrough `cage run -c --wait -- <cmd...>` works without one."
         );
     }
-    println!("  Smoke test: cage run --name smoke --wait -- git status --short --branch");
+    println!("  Smoke test: cage run -c smoke --wait -- git status --short --branch");
     Ok(())
 }
 

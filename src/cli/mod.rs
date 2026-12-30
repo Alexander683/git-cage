@@ -7,14 +7,11 @@ mod targets;
 mod verify;
 mod wait;
 
-use crate::{
-    config::CageConfig,
-    git::{self, worktree},
-};
+use crate::{config::CageConfig, git};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use inspect::{accept_task, clean, doctor, open_task};
-use run::{dashboard, run, spawn, stop_tasks, RunOptions, UiLaunchOptions};
+use run::{create, dashboard, run, stop_tasks, UiLaunchOptions};
 use std::path::{Path, PathBuf};
 use targets::Targets;
 
@@ -39,73 +36,22 @@ pub(crate) enum Commands {
         #[arg(long)]
         write_config: bool,
     },
-    /// Create and hydrate a task worktree.
-    Spawn {
-        /// Task name used for the worktree and branch.
-        name: String,
+    /// Create and hydrate an idle task without starting an agent.
+    Create {
+        /// Exact task ID for the worktree and branch.
+        id: String,
         /// Start the task branch at this Git revision (default: HEAD).
         #[arg(long)]
         base: Option<String>,
     },
-    /// Start a background task or resume one with -r <ID>.
+    /// Run in an existing task, or create one with -c.
     ///
-    /// Background workers run detached and stream output to the task log.
-    Run {
-        /// Built-in or configured agent adapter(s), comma-separated.
-        #[arg(short, long, value_delimiter = ',')]
-        agent: Vec<String>,
-        /// Non-empty prompt for the agent (pass '-' to read from stdin).
-        #[arg(short, long)]
-        prompt: Option<String>,
-        /// Read a non-empty UTF-8 prompt from a file (pass '-' to read from stdin).
-        #[arg(long, value_name = "PATH", conflicts_with = "prompt")]
-        prompt_file: Option<PathBuf>,
-        /// Resume an existing task ID instead of creating a new worktree.
-        #[arg(short, long, value_name = "ID", conflicts_with_all = ["name", "base"])]
-        resume: Option<String>,
-        /// Set the task ID, or ID prefix for multi-agent runs (default: run-<timestamp>).
-        #[arg(long)]
-        name: Option<String>,
-        /// Start the task branch at this Git revision (default: HEAD).
-        #[arg(long, value_name = "REF")]
-        base: Option<String>,
-        /// Run this shell command after success, overriding the configured check.
-        #[arg(long)]
-        verify: Option<String>,
-        /// Override the verification timeout (default 300 seconds).
-        #[arg(long, value_name = "SECONDS")]
-        verify_timeout: Option<u64>,
-        /// Wait for completion, streaming output for a single task or a summary table.
-        #[arg(long, conflicts_with = "ui")]
-        wait: bool,
-        /// Require every target task to succeed when used with --wait.
-        #[arg(long, requires = "wait")]
-        require_all: bool,
-        /// Strip ANSI/ConPTY control sequences from streamed --wait output.
-        #[arg(long, requires = "wait", conflicts_with = "raw")]
-        plain: bool,
-        /// Stream raw terminal output bytes during --wait (default).
-        #[arg(long, requires = "wait", conflicts_with = "plain")]
-        raw: bool,
-        /// Open the unified dashboard focused on the first launched task.
-        #[arg(long, conflicts_with = "wait")]
-        ui: bool,
-        /// Print launched task metadata as JSON, or final results with --wait.
-        #[arg(long, conflicts_with_all = ["ui", "plain", "raw"])]
-        json: bool,
-        /// Disable sandboxing. Agents require explicit unsafe auto-approval.
-        #[arg(long)]
-        no_sandbox: bool,
-        /// Disable OS filesystem write sandboxing for --verify commands.
-        #[arg(long)]
-        unsafe_verify: bool,
-        /// Enable agent auto-approval flags even without OS filesystem sandboxing.
-        #[arg(long)]
-        unsafe_auto_approve: bool,
-        /// Command to run after --, or extra arguments for the selected agent.
-        #[arg(last = true)]
-        passthrough: Vec<String>,
-    },
+    /// Without -a, a prompt continues the primary agent and -- starts a command.
+    /// With -a, arguments after -- go directly to that agent.
+    #[command(
+        after_help = "Examples:\n  cage run -c parser -a codex -p 'Build the parser'\n  cage run parser -p 'Add tests'\n  cage run parser -- git status\n  cage run -p 'Continue' -- -leading-dash-id"
+    )]
+    Run(RunOptions),
     /// Check tasks in sequence using saved or configured checks. Any failure fails the command.
     Verify {
         #[command(flatten)]
@@ -247,8 +193,114 @@ pub(crate) enum Commands {
     },
 }
 
+#[derive(Debug, Default, clap::Args)]
+pub(crate) struct RunOptions {
+    /// Existing task ID, or new ID/prefix with -c (default with -c: run-<timestamp>).
+    id: Option<String>,
+    /// Create before launching. Never overwrite an existing task.
+    #[arg(short, long, help_heading = "Task")]
+    create: bool,
+    /// Start new task branches at this revision (requires --create).
+    #[arg(long, value_name = "REF", requires = "create", help_heading = "Task")]
+    base: Option<String>,
+    /// Agent to bind or continue. Comma-separated agents require --create.
+    #[arg(short, long, value_delimiter = ',', help_heading = "Agent")]
+    agent: Vec<String>,
+    /// Use an independent session. Shares the task worktree and keeps file changes.
+    #[arg(long, conflicts_with = "create", help_heading = "Agent")]
+    one_shot: bool,
+    /// Non-empty prompt (pass '-' to read from stdin).
+    #[arg(short, long, help_heading = "Agent")]
+    prompt: Option<String>,
+    /// Read a UTF-8 prompt from a file or '-' for stdin.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with = "prompt",
+        help_heading = "Agent"
+    )]
+    prompt_file: Option<PathBuf>,
+    /// Run this shell command after success, overriding the configured check.
+    #[arg(help_heading = "Verification", long)]
+    verify: Option<String>,
+    /// Override the verification timeout (default 300 seconds).
+    #[arg(help_heading = "Verification", long, value_name = "SECONDS")]
+    verify_timeout: Option<u64>,
+    /// Wait for completion, streaming output for a single task or a summary table.
+    #[arg(help_heading = "Output", long, conflicts_with = "ui")]
+    wait: bool,
+    /// Require every target task to succeed when used with --wait.
+    #[arg(help_heading = "Output", long, requires = "wait")]
+    require_all: bool,
+    /// Strip ANSI/ConPTY control sequences from streamed --wait output.
+    #[arg(
+        help_heading = "Output",
+        long,
+        requires = "wait",
+        conflicts_with = "raw"
+    )]
+    plain: bool,
+    /// Stream raw terminal output bytes during --wait (default).
+    #[arg(
+        help_heading = "Output",
+        long,
+        requires = "wait",
+        conflicts_with = "plain"
+    )]
+    raw: bool,
+    /// Open the unified dashboard focused on the first launched task.
+    #[arg(help_heading = "Output", long, conflicts_with = "wait")]
+    ui: bool,
+    /// Print launched task metadata as JSON, or final results with --wait.
+    #[arg(help_heading = "Output", long, conflicts_with_all = ["ui", "plain", "raw"])]
+    json: bool,
+    /// Disable sandboxing. Agents require explicit unsafe auto-approval.
+    #[arg(help_heading = "Isolation", long)]
+    no_sandbox: bool,
+    /// Disable OS filesystem write sandboxing for --verify commands.
+    #[arg(help_heading = "Isolation", long)]
+    unsafe_verify: bool,
+    /// Enable agent auto-approval flags even without OS filesystem sandboxing.
+    #[arg(help_heading = "Isolation", long)]
+    unsafe_auto_approve: bool,
+    /// Command to execute, or extra host arguments when -a is explicit.
+    #[arg(last = true, value_name = "COMMAND")]
+    passthrough: Vec<String>,
+}
+
+// Only annotate errors reported by clap. Never scan or rewrite the host argv.
+fn migration_hint(error: &mut clap::Error) {
+    use clap::error::{ContextKind, ContextValue};
+    let invalid = error
+        .get(ContextKind::InvalidArg)
+        .or_else(|| error.get(ContextKind::InvalidSubcommand));
+    let Some(ContextValue::String(arg)) = invalid else {
+        return;
+    };
+    let tip = match arg.as_str() {
+        "spawn" => "create an idle task with 'cage create foo'",
+        "--name" => "create and launch with 'cage run -c foo -a codex -p \"Build\"'",
+        "--resume" | "-r" => {
+            "continue with 'cage run foo -p \"Continue\"'. Add --one-shot for an independent review"
+        }
+        "--id" => "use positional IDs, e.g. 'cage clean foo bar --dry-run'",
+        "--prune-others" => {
+            "use 'cage accept foo', then explicitly select other tasks with 'cage clean bar baz'"
+        }
+        _ => return,
+    };
+    error.insert(
+        ContextKind::Suggested,
+        ContextValue::StyledStrs(vec![tip.into()]),
+    );
+}
+
 pub fn run_cli() -> Result<()> {
-    match Cli::parse().command {
+    let cli = Cli::try_parse().unwrap_or_else(|mut error| {
+        migration_hint(&mut error);
+        error.exit()
+    });
+    match cli.command {
         Commands::Init { write_config } => {
             let ctx = git::discover(Path::new("."))?;
             git::init_cage_dir(&ctx)?;
@@ -258,17 +310,12 @@ pub fn run_cli() -> Result<()> {
             }
             println!("Initialized {}", ctx.cage_dir.display());
         }
-        Commands::Spawn { name, base } => {
+        Commands::Create { id, base } => {
             let ctx = git::discover(Path::new("."))?;
             let config = CageConfig::load(&ctx.repo_root)?;
-            let (task, report, _lease) = spawn(
-                &ctx,
-                &config,
-                &worktree::sanitize_id(&name),
-                base.as_deref(),
-            )?;
+            let (task, report, _lease) = create(&ctx, &config, &id, base.as_deref())?;
             println!(
-                "Spawned {} path={} branch={} port={} copied={} symlinked={}",
+                "Created {} path={} branch={} port={} copied={} symlinked={}",
                 task.id,
                 task.path.display(),
                 task.branch,
@@ -284,45 +331,7 @@ pub fn run_cli() -> Result<()> {
             json,
         } => clean(targets, force, dry_run, json)?,
         Commands::Doctor => doctor()?,
-        Commands::Run {
-            agent,
-            prompt,
-            prompt_file,
-            resume,
-            name,
-            base,
-            verify,
-            verify_timeout,
-            wait,
-            require_all,
-            plain,
-            raw,
-            ui,
-            json,
-            no_sandbox,
-            unsafe_verify,
-            unsafe_auto_approve,
-            passthrough,
-        } => run(RunOptions {
-            agent,
-            prompt,
-            prompt_file,
-            resume,
-            name,
-            base,
-            verify,
-            verify_timeout,
-            wait,
-            require_all,
-            plain,
-            raw,
-            ui,
-            json,
-            no_sandbox,
-            unsafe_verify,
-            unsafe_auto_approve,
-            passthrough,
-        })?,
+        Commands::Run(options) => run(options)?,
         Commands::Verify {
             targets,
             cmd,

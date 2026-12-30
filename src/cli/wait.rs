@@ -210,6 +210,7 @@ mod tests {
             verify_fingerprint: None,
             race: false,
             killed: false,
+            primary: Default::default(),
             has_run: false,
             verify_cmd: None,
             verify_timeout_secs: None,

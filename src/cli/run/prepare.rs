@@ -20,12 +20,21 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) fn resume_arg(id: &str) -> String {
+pub(super) fn run_hint(id: &str, options: &str) -> String {
     if id.starts_with('-') {
-        format!("--resume={id}")
+        format!("cage run {options} -- {id}")
     } else {
-        format!("-r {id}")
+        format!("cage run {id} {options}")
     }
+}
+
+pub(super) fn resolve_base(ctx: &RepoContext, base: Option<&str>) -> Result<String> {
+    let revision = format!("{}^{{commit}}", base.unwrap_or("HEAD"));
+    git::run_git(
+        &ctx.repo_root,
+        &["rev-parse", "--verify", "--end-of-options", &revision],
+    )
+    .with_context(|| format!("Resolving task base {revision}"))
 }
 
 pub(super) fn allocate_task_ids(
@@ -33,12 +42,15 @@ pub(super) fn allocate_task_ids(
     name: Option<&str>,
     agents: &[String],
 ) -> Result<Vec<String>> {
+    if let Some(id) = name {
+        worktree::validate_id(id)?;
+    }
     if agents.len() <= 1 {
         if let Some(raw) = name {
-            let id = worktree::sanitize_id(raw);
+            let id = raw.to_owned();
             if existing.contains(&id) {
-                let resume = resume_arg(&id);
-                bail!("Task '{id}' already exists. Use cage run {resume} ... to resume it.");
+                let arg = worktree::id_arg(&id);
+                bail!("Task '{id}' already exists. Use cage run {arg} -- git status to run in it.");
             }
             existing.insert(id.clone());
             return Ok(vec![id]);
@@ -50,7 +62,7 @@ pub(super) fn allocate_task_ids(
     }
     let stamp = timestamp_ms()?;
     let prefix = match name {
-        Some(raw) => worktree::sanitize_id(raw),
+        Some(raw) => raw.to_owned(),
         None => format!("run-{stamp}"),
     };
     let mut totals = BTreeMap::<&str, usize>::new();
@@ -114,14 +126,21 @@ pub(super) fn create_task_record(
     config: &CageConfig,
     id: &str,
     base_commit: &str,
-    agent: Option<String>,
+    launch: bool,
     verify: &VerifyOptions,
 ) -> Result<(WorktreeRecord, HydrationReport, TaskLease)> {
-    let lease = if agent.is_some() {
+    let lease = if launch {
         worktree::acquire_launch_lease(ctx, id)?
     } else {
         worktree::acquire_task_lease(ctx, id)?
     };
+    // Check again under the lease, including orphan metadata.
+    if worktree::load_metadata(ctx, id)?.is_some() {
+        bail!(
+            "Task '{id}' already exists. Use cage run {} -- git status.",
+            worktree::id_arg(id)
+        );
+    }
     let path = worktree::create_worktree(ctx, id, Some(base_commit))?;
     let result = (|| -> Result<(WorktreeRecord, HydrationReport)> {
         let _lock = worktree::lock_port_allocation(ctx)?;
@@ -135,12 +154,13 @@ pub(super) fn create_task_record(
             branch: worktree::branch_name(id),
             path,
             port: report.port,
-            agent,
+            agent: None,
             base_commit: Some(base_commit.to_owned()),
             hydrated_copies: report.copied.clone(),
         };
         let record = WorktreeRecord {
             task,
+            primary: worktree::PrimaryBinding::Unbound,
             hydrated_symlinks: report.symlinked.clone(),
             last_exit_code: None,
             race: false,
@@ -171,16 +191,17 @@ pub(super) fn create_task_record(
     }
 }
 
-pub(in crate::cli) fn spawn(
+pub(in crate::cli) fn create(
     ctx: &RepoContext,
     config: &CageConfig,
     id: &str,
     base: Option<&str>,
 ) -> Result<(WorktreeMetadata, HydrationReport, TaskLease)> {
-    let base_commit = git::run_git(&ctx.repo_root, &["rev-parse", base.unwrap_or("HEAD")])?;
-
+    worktree::validate_id(id)?;
+    let base_commit = resolve_base(ctx, base)?;
     let verify = VerifyOptions::default();
-    let (record, report, lease) = create_task_record(ctx, config, id, &base_commit, None, &verify)?;
+    let (record, report, lease) =
+        create_task_record(ctx, config, id, &base_commit, false, &verify)?;
     Ok((record.task, report, lease))
 }
 
@@ -277,13 +298,13 @@ mod tests {
         assert!(ids[0].starts_with("foo-local") && ids[0] != "foo-local");
         assert_eq!(ids[1], "foo-other");
         let error = allocate_task_ids(&mut existing, Some("foo"), &[]).unwrap_err();
-        assert!(error.to_string().contains("cage run -r foo"));
+        assert!(error.to_string().contains("cage run foo -- git status"));
         existing.insert("-hint".to_owned());
         let dash_error = allocate_task_ids(&mut existing, Some("-hint"), &[]).unwrap_err();
         assert!(
             dash_error
                 .to_string()
-                .contains("cage run --resume=-hint ..."),
+                .contains("cage run -- -hint -- git status"),
             "{dash_error}"
         );
         Ok(())
