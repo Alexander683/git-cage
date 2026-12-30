@@ -234,7 +234,8 @@ fn clean_removes_only_the_requested_stale_registration() -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
+// macOS APFS rejects non-UTF-8 filenames at the kernel level (EILSEQ).
+#[cfg(target_os = "linux")]
 #[test]
 fn clean_ignores_an_unrelated_non_utf8_worktree_path() -> Result<()> {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
