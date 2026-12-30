@@ -376,17 +376,17 @@ pub(super) fn accept_task(
     id: &str,
     squash: bool,
     keep: bool,
-    prune_others: bool,
     allow_failed: bool,
 ) -> Result<String> {
-    let report = worktree::accept_with_policy(ctx, id, squash, keep, prune_others, allow_failed)?;
+    let report = worktree::accept_with_policy(ctx, id, squash, keep, allow_failed)?;
+    let action = if report.cleaned.is_empty() {
+        "kept"
+    } else {
+        "cleaned"
+    };
     Ok(format!(
-        "Merged {} -> {} (squashed={}, auto-committed={}, cleaned={} tasks)",
-        report.branch,
-        report.target_branch,
-        report.squashed,
-        report.auto_committed,
-        report.cleaned.len()
+        "Merged {} -> {} (squashed={}, auto-committed={}, {action} task '{id}')",
+        report.branch, report.target_branch, report.squashed, report.auto_committed
     ))
 }
 

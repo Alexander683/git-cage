@@ -573,27 +573,27 @@ fn run_base_starts_at_requested_revision() -> Result<()> {
 }
 
 #[test]
-fn prune_rejects_another_active_task_before_snapshot_or_merge() -> Result<()> {
-    let repo = TempRepo::new()?;
-    let ctx = discover(&repo.0)?;
-    let first = create_task(&ctx, "alpha")?;
-    create_task(&ctx, "beta")?;
-    fs::write(first.join("tracked"), "task change\n")?;
-    let head = run_git(&repo.0, &["rev-parse", "HEAD"])?;
-    let _lease = acquire_task_lease(&ctx, "beta")?;
+fn accept_does_not_lock_or_remove_other_active_tasks() -> Result<()> {
     for squash in [false, true] {
-        let error = accept_worktree(&ctx, "alpha", squash, false, true).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Task 'beta' is currently active"),
-            "{error}"
-        );
-        assert_eq!(run_git(&repo.0, &["rev-parse", "HEAD"])?, head);
+        let repo = TempRepo::new()?;
+        let ctx = discover(&repo.0)?;
+        let first = create_task(&ctx, "alpha")?;
+        let other = create_task(&ctx, "beta")?;
+        fs::write(first.join("tracked"), "task change\n")?;
+        fs::write(other.join("tracked"), "still running\n")?;
+        let head = run_git(&repo.0, &["rev-parse", "HEAD"])?;
+        let _lease = acquire_task_lease(&ctx, "beta")?;
+        let report = accept_worktree(&ctx, "alpha", squash, false)?;
+        assert_eq!(report.cleaned, ["alpha"]);
+        assert!(!first.exists());
+        assert!(load_metadata(&ctx, "alpha")?.is_none());
+        assert_ne!(run_git(&repo.0, &["rev-parse", "HEAD"])?, head);
         assert!(status_porcelain(&repo.0)?.is_empty());
-        assert_eq!(fs::read(repo.0.join("tracked"))?, b"original\n");
-        assert_eq!(run_git(&first, &["rev-parse", "HEAD"])?, head);
-        assert_eq!(fs::read(first.join("tracked"))?, b"task change\n");
+        assert_eq!(fs::read(repo.0.join("tracked"))?, b"task change\n");
+        assert_eq!(run_git(&other, &["rev-parse", "HEAD"])?, head);
+        assert_eq!(fs::read(other.join("tracked"))?, b"still running\n");
+        assert!(load_metadata(&ctx, "beta")?.is_some());
+        assert!(is_task_active(&ctx, "beta")?);
     }
     Ok(())
 }

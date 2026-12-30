@@ -104,7 +104,7 @@ fn reject_stopped_failed_incomplete_and_legacy_pass_results() -> Result<()> {
         record.last_exit_code = code;
         record.last_error = error.map(String::from);
         worktree::save_metadata(&ctx, &record)?;
-        let err = worktree::accept_worktree(&ctx, "alpha", false, false, false)
+        let err = worktree::accept_worktree(&ctx, "alpha", false, false)
             .unwrap_err()
             .to_string();
         assert!(

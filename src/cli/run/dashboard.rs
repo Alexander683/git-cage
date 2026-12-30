@@ -121,12 +121,8 @@ pub(in crate::cli) fn dashboard(
             )?;
             Ok(ActionOutcome::Message(format!("Resumed {task_id}")))
         }
-        DashboardAction::AcceptTask {
-            task_id,
-            squash,
-            prune_others,
-        } => {
-            accept_task(ctx, &task_id, squash, false, prune_others, false).map(ActionOutcome::Exit)
+        DashboardAction::AcceptTask { task_id, squash } => {
+            accept_task(ctx, &task_id, squash, false, false).map(ActionOutcome::Exit)
         }
     };
     config.sandbox.disable |= ui_options.no_sandbox;

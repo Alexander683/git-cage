@@ -100,6 +100,14 @@ pub(crate) fn validate_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn id_arg(id: &str) -> String {
+    if id.starts_with('-') {
+        format!("-- {id}")
+    } else {
+        id.into()
+    }
+}
+
 pub fn branch_name(id: &str) -> String {
     format!("cage/{id}/work")
 }

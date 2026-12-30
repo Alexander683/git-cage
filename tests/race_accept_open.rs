@@ -214,7 +214,11 @@ fn accept_squash_and_dirty_main_guard() -> Result<()> {
         "?? solution.txt"
     );
     fs::remove_file(dirty)?;
-    repo.cage(&["accept", "Alpha", "--squash"])?;
+    let invalid = repo.output(&["accept", "Alpha", "--squash"])?;
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("Invalid cage task id"));
+    assert!(tree.is_dir() && !repo.0.join("solution.txt").exists());
+    repo.cage(&["accept", "alpha", "--squash"])?;
     assert_eq!(run_git(&repo.0, &["rev-list", "--count", "HEAD"])?, "2");
     assert_eq!(
         run_git(&repo.0, &["log", "-1", "--format=%s"])?,
@@ -374,31 +378,39 @@ args = ["-c", 'printf "%s" "{prompt}" > "$CAGE_TASK_ID"']
 }
 
 #[test]
-fn accept_only_prunes_other_tasks_when_requested() -> Result<()> {
-    for prune in [false, true] {
+fn accept_never_discards_other_tasks_even_if_the_old_flag_is_requested() -> Result<()> {
+    for keep in [false, true] {
         let repo = temp_repo()?;
         let ctx = discover(&repo.0)?;
         let winner = worktree::create_worktree(&ctx, "winner", None)?;
         let other = worktree::create_worktree(&ctx, "other", None)?;
         fs::write(winner.join("solution"), "result")?;
         fs::write(other.join("draft"), "keep")?;
-        let conflict = repo.output(&["accept", "winner", "--keep", "--prune-others"])?;
-        assert!(!conflict.status.success());
+        let removed = repo.output(&["accept", "winner", "--prune-others"])?;
+        assert!(!removed.status.success());
+        assert!(String::from_utf8_lossy(&removed.stderr).contains("--prune-others"));
         assert!(winner.exists() && other.exists());
-        if prune {
-            repo.cage(&["accept", "winner", "--prune-others"])?;
-            assert!(!other.exists());
-            assert_clean(&repo)?;
+        assert!(!repo.0.join("solution").exists());
+        let summary = if keep {
+            repo.cage(&["accept", "winner", "--keep"])?
         } else {
-            repo.cage(&["accept", "winner"])?;
-            assert_eq!(
-                run_git(&other, &["branch", "--show-current"])?,
-                "cage/other/work"
-            );
-            assert_eq!(fs::read(other.join("draft"))?, b"keep");
-        }
-        assert!(!winner.exists());
-        assert!(run_git(&repo.0, &["branch", "--list", "cage/winner/work"])?.is_empty());
+            repo.cage(&["accept", "winner"])?
+        };
+        let action = if keep { "kept" } else { "cleaned" };
+        assert!(
+            summary.contains(&format!("{action} task 'winner'")),
+            "{summary}"
+        );
+        assert_eq!(
+            run_git(&other, &["branch", "--show-current"])?,
+            "cage/other/work"
+        );
+        assert_eq!(fs::read(other.join("draft"))?, b"keep");
+        assert_eq!(winner.exists(), keep);
+        assert_eq!(
+            !run_git(&repo.0, &["branch", "--list", "cage/winner/work"])?.is_empty(),
+            keep
+        );
         assert_eq!(fs::read(repo.0.join("solution"))?, b"result");
     }
     Ok(())
@@ -496,7 +508,7 @@ fn active_lease_blocks_cli_accept_before_snapshot() -> Result<()> {
     let refs = run_git(&repo.0, &["show-ref"])?;
     let locks = ctx.cage_dir.join("locks");
     let lease = worktree::acquire_task_lease(&ctx, "alpha")?;
-    let error = worktree::accept_worktree(&ctx, "alpha", false, false, false).unwrap_err();
+    let error = worktree::accept_worktree(&ctx, "alpha", false, false).unwrap_err();
     assert!(error.to_string().contains("currently active"));
     let refused = repo.output(&["accept", "alpha"])?;
     assert!(!refused.status.success());
@@ -522,7 +534,7 @@ fn snapshot_rejects_staged_and_renamed_sensitive_files_before_adding_other_chang
     fs::write(tree.join("draft"), "pending")?;
     let refs = run_git(&repo.0, &["show-ref"])?;
     let before = status_porcelain(&tree)?;
-    let error = worktree::accept_worktree(&ctx, "alpha", false, true, false)
+    let error = worktree::accept_worktree(&ctx, "alpha", false, true)
         .unwrap_err()
         .to_string();
     for fragment in [
@@ -697,14 +709,14 @@ fn snapshot_keeps_staged_copies_out_and_handles_literal_paths_and_deletions() ->
     fs::write(tree.join("[ab]"), "literal")?;
     fs::remove_file(tree.join("README.md"))?;
     run_git(&tree, &["rm", ".cage.toml"])?;
-    let report = worktree::accept_worktree(&ctx, "alpha", false, true, false)?;
+    let report = worktree::accept_worktree(&ctx, "alpha", false, true)?;
     assert!(report.auto_committed && report.cleaned.is_empty());
     assert_eq!(run_git(&repo.0, &["ls-files"])?, "[ab]");
     assert_eq!(
         run_git(&tree, &["diff", "--cached", "--name-only"])?,
         "local/data"
     );
-    let repeat = worktree::accept_worktree(&ctx, "alpha", false, true, false)?;
+    let repeat = worktree::accept_worktree(&ctx, "alpha", false, true)?;
     assert!(!repeat.auto_committed);
     Ok(())
 }

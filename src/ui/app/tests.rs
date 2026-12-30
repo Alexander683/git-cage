@@ -431,23 +431,20 @@ fn dormant_actions_and_modals() -> Result<()> {
             state.handle_key(press(KeyCode::Char('m')), tasks),
             UiEffect::None
         );
+        let confirmation = ModalState::ConfirmAccept {
+            task_id: "idle".into(),
+        };
+        assert_eq!(state.modal, confirmation);
         assert_eq!(
-            state.modal,
-            ModalState::ConfirmAccept {
-                task_id: "idle".into(),
-                prune_others: false,
-            }
+            state.handle_key(press(KeyCode::Char('p')), tasks),
+            UiEffect::None
         );
-        let prune_others = key != KeyCode::Char('m');
-        if prune_others {
-            state.handle_key(press(KeyCode::Char('p')), tasks);
-        }
+        assert_eq!(state.modal, confirmation);
         assert_eq!(
             state.handle_key(press(key), tasks),
             squash.map_or(UiEffect::None, |squash| UiEffect::AcceptTask {
                 task_id: "idle".into(),
                 squash,
-                prune_others,
             })
         );
         assert_eq!(state.modal, ModalState::None);

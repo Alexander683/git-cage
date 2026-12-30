@@ -237,12 +237,9 @@ pub(crate) enum Commands {
         /// Combine the task changes into one commit.
         #[arg(long)]
         squash: bool,
-        /// Keep all task worktrees and branches after merging.
+        /// Keep this task's worktree and branch after merging.
         #[arg(long)]
         keep: bool,
-        /// Also discard all other tasks, including uncommitted changes.
-        #[arg(long, conflicts_with = "keep")]
-        prune_others: bool,
     },
     /// Remove worktrees and branches for one task or all cage tasks.
     Clean {
@@ -414,13 +411,9 @@ pub fn run_cli() -> Result<()> {
             allow_failed,
             squash,
             keep,
-            prune_others,
         } => {
             let ctx = git::discover(Path::new("."))?;
-            println!(
-                "{}",
-                accept_task(&ctx, &id, squash, keep, prune_others, allow_failed)?
-            );
+            println!("{}", accept_task(&ctx, &id, squash, keep, allow_failed)?);
         }
     }
     Ok(())

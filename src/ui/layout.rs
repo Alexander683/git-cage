@@ -555,23 +555,13 @@ fn render_modal(frame: &mut Frame, state: &mut AppState, tasks: &[ManagedTask]) 
             }
         }
         frame.render_widget(Paragraph::new(lines).block(block), popup);
-    } else if let ModalState::ConfirmAccept {
-        task_id,
-        prune_others,
-    } = &state.modal
-    {
-        let prune = if *prune_others { "yes" } else { "no" };
-        let warning = if *prune_others {
-            " Merges finished task and removes all cage worktrees "
-        } else {
-            " Merges finished task and removes only this worktree "
-        };
+    } else if let ModalState::ConfirmAccept { task_id } = &state.modal {
         task_confirmation(
             frame,
             " Accept ",
-            warning,
+            " Removes only this task's worktree and branch after merging ",
             format!(
-                "Accept task {task_id} into current branch?\n\n[p] Prune other tasks: {prune}\n\nm / Enter  Merge     s  Squash merge     n / Esc  Cancel"
+                "Accept task {task_id} into current branch?\n\nm / Enter  Merge     s  Squash merge     n / Esc  Cancel"
             ),
         );
     } else if let ModalState::ConfirmClean { task_id, force } = &state.modal {

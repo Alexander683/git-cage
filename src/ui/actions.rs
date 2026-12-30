@@ -96,18 +96,10 @@ impl Actions {
                 }
                 Some("Cleaning task...")
             }
-            DashboardAction::AcceptTask {
-                task_id,
-                prune_others,
-                ..
-            } => {
-                if let Some(task) = manager
-                    .tasks()
-                    .iter()
-                    .find(|task| (*prune_others || task.id == *task_id) && task.is_active())
-                {
+            DashboardAction::AcceptTask { task_id, .. } => {
+                if manager.get(task_id).is_some_and(ManagedTask::is_active) {
                     state.status_message = Some(format!(
-                        "Task '{}' is still running or verifying. Wait for it to finish before accepting.", task.id
+                        "Task '{task_id}' is still running or verifying. Wait for it to finish before accepting."
                     ));
                     return Ok(());
                 }
@@ -239,5 +231,49 @@ impl Actions {
             Err(mpsc::TryRecvError::Disconnected) => bail!("Dashboard action handler stopped"),
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        git::tests::TempRepo, runner::test_support::dashboard_tasks, sandbox::SandboxTier,
+    };
+
+    #[test]
+    fn accept_checks_only_the_confirmed_task_and_waits_for_its_reply() -> Result<()> {
+        let repo = TempRepo::new()?;
+        let mut manager = dashboard_tasks(&repo)?;
+        let mut state = AppState::new(SandboxTier::Disabled);
+        let (send, requests) = mpsc::channel();
+        let (replies, recv) = mpsc::channel();
+        let mut actions = Actions::new(send, recv);
+        let accept = |id: &str| DashboardAction::AcceptTask {
+            task_id: id.into(),
+            squash: true,
+        };
+        actions.start(accept("live"), &manager, &mut state)?;
+        assert!(!actions.executing());
+        assert!(requests.try_recv().is_err());
+        assert!(state.status_message.as_deref().unwrap().contains("live"));
+
+        actions.start(accept("idle"), &manager, &mut state)?;
+        let request = requests.try_recv()?;
+        assert_eq!(request.action, accept("idle"));
+        for id in [request.id + 1, request.id] {
+            replies.send(ActionReply {
+                id,
+                outcome: Ok(ActionOutcome::Exit("merged idle".into())),
+            })?;
+        }
+        assert!(actions.poll(&mut state, &mut manager)?.is_none());
+        assert!(actions.executing());
+        assert_eq!(
+            actions.poll(&mut state, &mut manager)?.as_deref(),
+            Some("merged idle")
+        );
+        assert!(!actions.executing());
+        Ok(())
     }
 }
