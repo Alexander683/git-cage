@@ -5,7 +5,7 @@ All notable changes to `git-cage` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.4.0 (unreleased)
+## [0.4.0] - 2026-12-30
 
 ### Breaking changes and migration from v0.3.x
 
@@ -29,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A task retains its primary agent and session across commands and independent reviews. Dashboard `r` follows the primary agent. Status and results show the current or last execution.
+- A task retains its primary agent and session across commands and independent reviews. Dashboard `r` follows the primary agent. Status and results show the current or last execution, and `cage show` / `cage show --json` report `primary_agent` and `primary_session` (`none`, `fresh`, `host`, or `exact`) without exposing raw session IDs.
+- Providing `-p` / `--prompt-file` without `-a` on an existing task defaults to the primary agent and forwards any arguments after `--` to that host CLI; omitting both `-a` and a prompt still runs `-- <cmd...>` as a generic command.
 - `--one-shot` starts an independent session on the **same files**. Edits remain in the task. Cage blocks same-agent reviews when they could displace the primary session. See [adapter support](docs/en/adapters.md).
 - `stop`, `verify` and `clean` accept multiple IDs or `--all`. Stop requests share a wait deadline. Verification reports per-task failures. Cleanup checks all selected tasks under their leases before deleting any.
 

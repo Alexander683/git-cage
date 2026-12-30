@@ -2,7 +2,7 @@
 
 [English README](../../README.md) · [中文首页](../../README_ZH.md)
 
-The checked-in GIF and screenshots show `cage 0.3.2` on Linux in WSL. The recorder now targets `cage 0.4.x`. It uses the new `run -c ttl` syntax and reads the version for the GIF title from the binary.
+The checked-in GIF and screenshots show `cage 0.4.0` on Linux in WSL. The recorder uses the `run -c ttl` syntax and reads the version for the GIF title from the binary.
 
 The recording uses a private tmux server, a temporary home and a disposable Git repository. A local `.cage.toml` maps all three adapter names to [agent.py](agent.py). It needs no agent installation or account.
 

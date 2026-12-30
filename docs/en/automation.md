@@ -22,7 +22,7 @@ The `agent` field reports the current or last execution, including an independen
 | --- | --- |
 | `cage run -c --json -- git status` | Array of launched tasks |
 | `cage list --json` | Array of tasks, with `changes: null` in fast mode |
-| `cage show <id> --json` | One task with its current status |
+| `cage show <id> --json` | One task with its current status, `primary_agent`, and `primary_session` |
 | `cage run -c --wait --json -- git status` | Final summary for this run |
 | `cage wait --all --json` | Summary of tasks present when waiting started |
 | `cage compare <a> <b> --json` | Files and patch differences between two tasks |

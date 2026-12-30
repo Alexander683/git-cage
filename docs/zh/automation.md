@@ -22,7 +22,7 @@ cage wait --all --timeout 600 --json
 | --- | --- |
 | `cage run -c --json -- git status` | 启动任务的元数据数组 |
 | `cage list --json` | 任务数组，使用 `--fast` 时 `changes` 为 `null` |
-| `cage show <id> --json` | 单个任务的详情 |
+| `cage show <id> --json` | 单个任务的详情，含 `primary_agent` 与 `primary_session` |
 | `cage run -c --wait --json -- git status` | 本次启动任务的最终汇总 |
 | `cage wait --all --json` | 开始等待时已存在的全部任务汇总 |
 | `cage compare <a> <b> --json` | 两个任务的文件与补丁差异 |
