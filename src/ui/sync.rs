@@ -27,7 +27,7 @@ fn collect_snapshots(ctx: &RepoContext, recent: &[TaskSnapshot]) -> Result<Vec<T
         .collect();
     let mut snapshots = Vec::new();
     for mut record in worktree::list_metadata(ctx)? {
-        let active = worktree::is_task_active(ctx, &record.id)?;
+        let active = worktree::is_task_pending(ctx, &record.id)?;
         let worktree_exists = record.path.is_dir();
         if matches!(record.last_verify, Some(VerifyOutcome::Passed { .. })) {
             // Avoid streaming every modified file on each metadata poll. A new

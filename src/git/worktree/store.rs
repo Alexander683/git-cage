@@ -17,6 +17,7 @@ pub struct WorktreeMetadata {
     pub branch: String,
     pub path: PathBuf,
     pub port: u16,
+    /// Current or most recent executor, including generic commands and one-shots.
     pub agent: Option<String>,
     #[serde(default)]
     pub base_commit: Option<String>,
@@ -24,11 +25,36 @@ pub struct WorktreeMetadata {
     pub hydrated_copies: Vec<PathBuf>,
 }
 
+/// Legacy records used the last executor as the implicit owner. Freeze that
+/// interpretation before an independent run changes the executor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimaryBinding {
+    #[default]
+    Legacy,
+    Unbound,
+    Agent {
+        name: String,
+        session: PrimarySession,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimarySession {
+    /// The host started but has not established a usable session yet.
+    Fresh,
+    Host,
+    Exact(String),
+}
+
 // Flatten the task so older metadata without execution results remains readable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeRecord {
     #[serde(flatten)]
     pub task: WorktreeMetadata,
+    #[serde(default)]
+    pub primary: PrimaryBinding,
     #[serde(default)]
     pub hydrated_symlinks: Vec<PathBuf>,
     #[serde(default)]
@@ -80,6 +106,46 @@ pub fn format_duration_ms(ms: u64) -> String {
 }
 
 impl WorktreeRecord {
+    pub fn primary_agent(&self) -> Option<&str> {
+        match &self.primary {
+            PrimaryBinding::Legacy => self.agent.as_deref().filter(|name| *name != "generic"),
+            PrimaryBinding::Unbound => None,
+            PrimaryBinding::Agent { name, .. } => Some(name),
+        }
+    }
+
+    pub fn primary_session(&self) -> &PrimarySession {
+        match &self.primary {
+            PrimaryBinding::Agent { session, .. } => session,
+            PrimaryBinding::Legacy
+                if self.primary_agent().is_some()
+                    && (self.has_run || self.last_exit_code.is_some() || self.killed) =>
+            {
+                &PrimarySession::Host
+            }
+            _ => &PrimarySession::Fresh,
+        }
+    }
+
+    fn start_execution(&mut self, agent: String, primary_run: bool) {
+        if matches!(self.primary, PrimaryBinding::Legacy) {
+            self.primary = match self.primary_agent() {
+                Some(name) => PrimaryBinding::Agent {
+                    name: name.into(),
+                    session: self.primary_session().clone(),
+                },
+                None => PrimaryBinding::Unbound,
+            };
+        }
+        if primary_run && self.primary_agent().is_none() && agent != "generic" {
+            self.primary = PrimaryBinding::Agent {
+                name: agent.clone(),
+                session: PrimarySession::Fresh,
+            };
+        }
+        self.agent = Some(agent);
+    }
+
     // Check when displaying or accepting a result. Old PASS records have no evidence.
     pub fn refresh_verification(&mut self) {
         if matches!(self.last_verify, Some(VerifyOutcome::Passed { .. }))
@@ -195,9 +261,15 @@ fn read_metadata(path: &Path) -> Result<Option<WorktreeRecord>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         result => result.with_context(|| format!("Reading {}", path.display()))?,
     };
-    serde_json::from_slice(&data)
-        .map(Some)
-        .with_context(|| format!("Parsing {}", path.display()))
+    let record: WorktreeRecord =
+        serde_json::from_slice(&data).with_context(|| format!("Parsing {}", path.display()))?;
+    ensure!(
+        path.file_stem() == Some(std::ffi::OsStr::new(&record.id)),
+        "Mismatched metadata for task file {}",
+        path.display()
+    );
+    validate_id(&record.id)?;
+    Ok(Some(record))
 }
 
 pub fn load_metadata(ctx: &RepoContext, id: &str) -> Result<Option<WorktreeRecord>> {
@@ -210,7 +282,6 @@ fn update_record(
     update: impl FnOnce(&mut WorktreeRecord),
 ) -> Result<()> {
     if let Some(mut record) = load_metadata(ctx, id)? {
-        ensure!(record.id == id, "Mismatched metadata for task '{id}'");
         update(&mut record);
         save_metadata(ctx, &record)?;
     }
@@ -265,7 +336,7 @@ pub fn mark_task_started(
     verify_cmd: Option<String>,
     verify_timeout_secs: Option<u64>,
 ) -> Result<()> {
-    mark_run_started(ctx, id, agent, verify_cmd, verify_timeout_secs, false)
+    mark_run_started(ctx, id, agent, verify_cmd, verify_timeout_secs, false, true)
 }
 
 pub(crate) fn record_task_sandbox_tier(
@@ -285,9 +356,10 @@ pub(crate) fn mark_run_started(
     verify_cmd: Option<String>,
     verify_timeout_secs: Option<u64>,
     race: bool,
+    primary_run: bool,
 ) -> Result<()> {
     update_record(ctx, id, |record| {
-        record.agent = Some(agent);
+        record.start_execution(agent, primary_run);
         record.race = race;
         record.has_run = true;
         record.killed = false;
@@ -300,6 +372,20 @@ pub(crate) fn mark_run_started(
         record.started_at_ms = Some(now_unix_ms());
         record.finished_at_ms = None;
         record.sandbox_tier = None;
+    })
+}
+
+pub(crate) fn establish_session(
+    ctx: &RepoContext,
+    id: &str,
+    session_id: Option<String>,
+) -> Result<()> {
+    update_record(ctx, id, |record| {
+        if let PrimaryBinding::Agent { session, .. } = &mut record.primary {
+            if !matches!(session, PrimarySession::Exact(_)) {
+                *session = session_id.map_or(PrimarySession::Host, PrimarySession::Exact);
+            }
+        }
     })
 }
 

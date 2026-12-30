@@ -47,7 +47,7 @@ fn task_row<'a>(
     record: &'a worktree::WorktreeRecord,
     fast: bool,
 ) -> Result<TaskRow<'a>> {
-    let active = worktree::is_task_active(ctx, &record.id)?;
+    let active = worktree::is_task_pending(ctx, &record.id)?;
     let state = crate::cli::output::format_task_state(record, active);
     let (current, changes) = if fast {
         (None, None)
@@ -142,9 +142,9 @@ pub(super) fn list(json: bool, fast: bool) -> Result<()> {
 
 pub(super) fn diff(id: &str, stat: bool, include_untracked: bool) -> Result<()> {
     let ctx = git::discover(Path::new("."))?;
-    let id = worktree::sanitize_id(id);
-    let record = worktree::load_metadata(&ctx, &id)?;
-    let fallback = ctx.worktrees_dir.join(&id);
+    worktree::validate_id(id)?;
+    let record = worktree::load_metadata(&ctx, id)?;
+    let fallback = ctx.worktrees_dir.join(id);
     let path = record.as_ref().map_or(&fallback, |task| &task.path);
     ensure!(
         path.is_dir(),
@@ -210,11 +210,11 @@ fn write_and_flush(stdout: &mut impl Write, bytes: &[u8], context: &str) -> Resu
 
 pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> Result<()> {
     let ctx = git::discover(Path::new("."))?;
-    let id = worktree::sanitize_id(id);
-    let initial = worktree::read_log(&ctx, &id)?;
+    worktree::validate_id(id)?;
+    let initial = worktree::read_log(&ctx, id)?;
     let exists = initial.is_some()
-        || worktree::load_metadata(&ctx, &id)?.is_some()
-        || ctx.worktrees_dir.join(&id).is_dir();
+        || worktree::load_metadata(&ctx, id)?.is_some()
+        || ctx.worktrees_dir.join(id).is_dir();
     if !follow {
         if let Some(bytes) = initial {
             let output = if plain {
@@ -236,7 +236,7 @@ pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> 
         return Ok(());
     }
     ensure!(exists, "Unknown task '{id}'");
-    let log_path = worktree::log_path(&ctx, &id)?;
+    let log_path = worktree::log_path(&ctx, id)?;
     let mut stdout = io::stdout();
     let mut filter = PlainTextFilter::new();
     let mut tracker = if let Some(bytes) = initial {
@@ -257,7 +257,7 @@ pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> 
             write_and_flush(&mut stdout, output, "Writing task log")?;
         }
         LogTracker::from_content(&bytes)
-    } else if !worktree::is_task_active(&ctx, &id)? {
+    } else if !worktree::is_task_pending(&ctx, id)? {
         println!("No logs recorded for task '{id}'.");
         return Ok(());
     } else {
@@ -271,7 +271,7 @@ pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> 
             }
             return Ok(());
         }
-        let active = worktree::is_task_active(&ctx, &id)?;
+        let active = worktree::is_task_pending(&ctx, id)?;
         match tracker.poll(&log_path)? {
             LogUpdate::Appended(bytes) => {
                 let output = if plain { filter.feed(&bytes) } else { bytes };
@@ -306,10 +306,11 @@ struct CleanPreviewJson {
     items: Vec<worktree::CleanPreviewItem>,
 }
 
-pub(super) fn clean(id: Option<&str>, force: bool, dry_run: bool, json: bool) -> Result<()> {
+pub(super) fn clean(targets: super::Targets, force: bool, dry_run: bool, json: bool) -> Result<()> {
+    let selected = targets.explicit_ids()?;
     let ctx = git::discover(Path::new("."))?;
     if dry_run {
-        let items = worktree::preview_clean(&ctx, id, force)?;
+        let items = worktree::preview_clean_tasks(&ctx, selected.as_deref(), force)?;
         if json {
             let payload = CleanPreviewJson {
                 schema_version: crate::cli::output::JSON_SCHEMA_VERSION,
@@ -354,19 +355,21 @@ pub(super) fn clean(id: Option<&str>, force: bool, dry_run: bool, json: bool) ->
         }
         return Ok(());
     }
-    if let Some(id) = id {
-        worktree::remove_worktree(&ctx, id, force)?;
+    let ids = match &selected {
+        Some(ids) => worktree::clean_selected(&ctx, ids, force)?,
+        None => worktree::clean_all(&ctx, force)?,
+    };
+    if let [id] = ids.as_slice() {
         println!("Cleaned {id}");
     } else {
-        let ids = worktree::clean_all(&ctx, force)?;
         println!("Cleaned {} tasks {}", ids.len(), ids.join(", "));
     }
     Ok(())
 }
 
 pub(super) fn open_task(ctx: &RepoContext, id: &str, preferred: Option<&str>) -> Result<String> {
-    let id = worktree::sanitize_id(id);
-    let path = worktree::task_path(ctx, &id)?;
+    worktree::validate_id(id)?;
+    let path = worktree::task_path(ctx, id)?;
     let editor = open_in_editor(&path, preferred)?;
     Ok(format!("Opened {id} in {editor} ({})", path.display()))
 }
@@ -376,17 +379,17 @@ pub(super) fn accept_task(
     id: &str,
     squash: bool,
     keep: bool,
-    prune_others: bool,
     allow_failed: bool,
 ) -> Result<String> {
-    let report = worktree::accept_with_policy(ctx, id, squash, keep, prune_others, allow_failed)?;
+    let report = worktree::accept_with_policy(ctx, id, squash, keep, allow_failed)?;
+    let action = if report.cleaned.is_empty() {
+        "kept"
+    } else {
+        "cleaned"
+    };
     Ok(format!(
-        "Merged {} -> {} (squashed={}, auto-committed={}, cleaned={} tasks)",
-        report.branch,
-        report.target_branch,
-        report.squashed,
-        report.auto_committed,
-        report.cleaned.len()
+        "Merged {} -> {} (squashed={}, auto-committed={}, {action} task '{id}')",
+        report.branch, report.target_branch, report.squashed, report.auto_committed
     ))
 }
 
@@ -436,10 +439,10 @@ pub(super) fn doctor() -> Result<()> {
     }
     if !has_agent {
         println!(
-            "  No agent CLI found; raw passthrough `cage run --wait -- <cmd...>` works without one."
+            "  No agent CLI found; raw passthrough `cage run -c --wait -- <cmd...>` works without one."
         );
     }
-    println!("  Smoke test: cage run --name smoke --wait -- git status --short --branch");
+    println!("  Smoke test: cage run -c smoke --wait -- git status --short --branch");
     Ok(())
 }
 

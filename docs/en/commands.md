@@ -4,7 +4,7 @@
 
 Use `cage --version` (`-V`), `cage help <command>`, or `cage <command> --help` (`-h`).
 
-[doctor](#doctor) · [init](#init) · [spawn](#spawn) · [run](#run) · [stop](#stop) · [ui](#ui) · [list](#list) · [show](#show) · [diff](#diff) · [compare](#compare) · [logs](#logs) · [open](#open) · [verify](#verify) · [accept](#accept) · [wait](#wait) · [clean](#clean)
+[doctor](#doctor) · [init](#init) · [create](#create) · [run](#run) · [stop](#stop) · [ui](#ui) · [list](#list) · [show](#show) · [diff](#diff) · [compare](#compare) · [logs](#logs) · [open](#open) · [verify](#verify) · [accept](#accept) · [wait](#wait) · [clean](#clean)
 
 ## doctor
 
@@ -20,33 +20,65 @@ Check Git, agents, editors, host sandbox tier, and print tailored `Next Steps` g
 
 Prepare `.cage/`. With `--write-config`, creates a default `.cage.toml` if absent.
 
-## spawn
+## create
 
-`cage spawn <name>`
+`cage create <id> [--base <ref>]`
 
-`--base <ref>`
+Create a task branch (`cage/<id>/work`) and worktree from `HEAD` or the given revision, prepare [configured files](configuration.md), allocate a port and save an `IDLE` task. No agent or background worker starts. A duplicate ID fails.
 
-Create and hydrate a worktree on `cage/<id>/work` from `HEAD` or `<ref>` without launching a worker.
+Use a nonempty ID of lowercase ASCII letters, digits, hyphens and underscores, without a leading hyphen. Avoid reserved device names such as `con` and `nul`. Supply exact IDs for existing tasks. Cage rejects invalid IDs instead of rewriting them. Existing legacy tasks with a leading hyphen can still be listed, inspected, accepted, stopped and cleaned (put options before `--`, e.g. `cage clean -- -foo`).
+
+Existing metadata, worktrees and legacy `cage/<id>` branches remain supported. See the [migration table](../../CHANGELOG.md#breaking-changes-and-migration-from-v03x).
 
 ## run
 
+`cage run [OPTIONS] [ID] [-- <COMMAND>...]`
+
+### Choose or create a task
+
+| Command | Effect |
+| --- | --- |
+| `cage run foo -a codex -p "Build"` | Use existing `foo`. Bind Codex on its first regular agent run. |
+| `cage run foo -p "Add tests"` | Continue with the primary agent in the same worktree. |
+| `cage run -c foo -a codex -p "Build"` | Create `foo` and start it. An existing `foo` is an error. |
+| `cage run foo --create -a codex -p "Build"` | Same shortcut with `--create` after the ID. |
+| `cage run -c -a codex -p "Build"` | Create a task named `run-<Unix ms>` with a suffix on collision. |
+| `cage run -c smoke -- git status --short` | Create `smoke` and run a command without binding an agent. |
+| `cage run foo -- cargo test` | Run a command in existing `foo`. Keep its primary binding. |
+
+Without `-c` / `--create`, an existing ID is required. Only new tasks accept `--base <ref>` or multiple `-a` / `--agent` values. Cage checks executables before creating a batch. Each agent starts from the same commit in an independent worktree.
+
 ```sh
-cage run -a codex,claude --name ttl -p "Expire cached entries after their TTL" --verify "cargo test" --ui
-cage run -a codex,codex --name parser --prompt-file task.txt --wait --json
-cage run --wait --plain -- git status --short --branch
+cage run -c ttl -a codex,claude -p "Expire cached entries after their TTL" --verify "cargo test" --ui
+cage run -c parser -a codex,codex --prompt-file task.txt --wait --json
+cage run -c --wait --plain -- git status --short --branch
 ```
 
-[Agent permissions](security.md) · [JSON formats](automation.md)
+The first two examples create `ttl-codex`, `ttl-claude` and `parser-codex-1`, `parser-codex-2`. Repeated agents are numbered. Generated IDs get extra suffixes on collision. Use `cage list` to check the names.
 
-`-a, --agent <a,b>`, `-p, --prompt <text>`, `--prompt-file <PATH>`, `-r, --resume <id>`, `--name <id>`, `--base <ref>`, `--verify <cmd>`, `--verify-timeout <SECONDS>`, `--wait`, `--require-all`, `--plain`, `--raw`, `--ui`, `--json`, `--no-sandbox`, `--unsafe-verify`, `--unsafe-auto-approve`, `-- <cmd...>`
+### Agents, prompts and independent runs
 
-Start detached background worker(s) or continue an existing task with `-r <id>`. Pass `-` to `-p` or `--prompt-file` to read UTF-8 from stdin (conflicts with `--ui`). Default returns immediately after printing launched task IDs. `--json` without `--wait` prints a JSON array of launched metadata (`id`, `agent`, `branch`, `path`, `port`, `log_path`). `--wait` blocks and streams (or prints a multi-agent summary table), and `--wait --json` prints only `WaitSummaryJson` on stdout. `--require-all` requires `--wait` and requires every launched task to succeed (default: at least one). `--plain` strips ANSI/ConPTY control sequences from `--wait` output and `--raw` keeps raw bytes (the default). Both require `--wait` and conflict with each other and with `--json`. `--ui` opens `cage ui` focused on the first launched task.
+- Give agents a nonempty `-p` / `--prompt <text>` or `--prompt-file <path>`. Pass `-` to either to read UTF-8 from stdin. Stdin conflicts with `--ui`.
+- With `-a` — or on an existing bound task with `-p` / `--prompt-file` — arguments after `--` go to the selected or primary host CLI. Without `-a` and without a prompt, `-- <command>...` runs a generic command even on a bound task. Generic commands do not accept prompts.
+- Once bound, omitting `-a` on a follow-up or naming the same agent resumes the primary session according to [adapter support](adapters.md). Switching agents requires `--one-shot`.
+- `cage run foo -a claude --one-shot -p "Review"` starts a separate conversation **in the same worktree**. Edits persist and the latest execution result updates. Normal runs and dashboard `r` still target the original agent and session.
+- `--one-shot` requires an existing task and one agent. On an unbound task specify `-a` and the task stays unbound. On a bound task the primary agent is the default, but same-agent reviews require an exact session binding. Generic commands and `--create` cannot be combined with `--one-shot`.
+
+### Execution and output
+
+- The default launches a detached worker and returns the task ID. Only one run or check may be active per task. `--ui` opens the dashboard focused on the first launch and conflicts with `--wait` and `--json`.
+- `--verify <cmd>` and `--verify-timeout <seconds>` set the check and timeout saved for later runs and dashboard follow-ups. The check runs after a successful exit. See [agent permissions](security.md) for `--no-sandbox`, `--unsafe-verify` and `--unsafe-auto-approve`.
+- `--wait` streams the saved log for a single task or prints a multi-task summary. A successful result requires exit code 0 and a passing check if configured. One successful task suffices by default. `--require-all` requires `--wait` and makes every task count.
+- `--plain` strips ANSI and ConPTY sequences. `--raw` keeps raw bytes (default). Both require `--wait` and conflict with each other and `--json`.
+- `--json` returns launched tasks (`id`, `agent`, `branch`, `path`, `port`, `log_path`) as an array. `--wait --json` prints only the [final summary](automation.md) on stdout.
 
 ## stop
 
-`cage stop <id>` or `cage stop --all`
+`cage stop <id>...` or `cage stop --all`
 
-Stop one active background task or every active task in the repository via cross-platform stop sentinels.
+`cage stop foo bar` requests cancellation for both runs or checks before waiting up to ten seconds for the whole batch. Workers receive stop requests through per-task sentinel files. Already idle tasks need no action. A missing task or failed stop results in a nonzero exit while the other selected tasks are still processed. `stop --all` succeeds if nothing is running.
+
+For `stop`, `verify`, `wait` and `clean`, give one or more IDs **or** `--all`. Duplicate IDs count once. An invalid ID rejects the selection.
 
 ## ui
 
@@ -62,7 +94,7 @@ Open the dashboard for all tasks. Options apply when dispatching follow-up promp
 
 `--fast`, `--json`
 
-Show task IDs, agents, state (`ACTIVE`, `VERIFYING`, `EXITED(code)`, `ERROR`, `KILLED`, `IDLE`), branches, ports, verification results, duration, change counts, and `last_error`. `--fast` makes no Git calls per task: change counts display as `?` (JSON `changes: null`), unchecked fingerprinted passes show `PASS?`, and legacy un-fingerprinted passes show `STALE`. Normal `list` rechecks fingerprints and shows `PASS` or `STALE`. JSON rows include `started_at_ms`, `finished_at_ms`, `duration_ms`, `changes`, and `last_error`.
+Show task IDs, current or last agents, state (`ACTIVE`, `VERIFYING`, `EXITED(code)`, `ERROR`, `KILLED`, `IDLE`), branches, ports, verification results, duration, change counts, and `last_error`. `--fast` makes no Git calls per task: change counts display as `?` (JSON `changes: null`), unchecked fingerprinted passes show `PASS?`, and legacy un-fingerprinted passes show `STALE`. Normal `list` rechecks fingerprints and shows `PASS` or `STALE`. JSON rows include `started_at_ms`, `finished_at_ms`, `duration_ms`, `changes`, and `last_error`.
 
 ## show
 
@@ -70,7 +102,7 @@ Show task IDs, agents, state (`ACTIVE`, `VERIFYING`, `EXITED(code)`, `ERROR`, `K
 
 `--json`
 
-Show detailed metadata and status for one task, including the real persisted `sandbox_tier` (or `unknown` in text / `null` in JSON when no tier was recorded, such as legacy records). Never exposes `verify_cmd`, prompts, environment variables, or raw command arguments.
+Show detailed metadata and status for one task, including `primary_agent`, `primary_session` (`none`, `fresh`, `host`, or `exact`), current/last `agent`, and the real persisted `sandbox_tier` (or `unknown` in text / `null` in JSON when no tier was recorded, such as legacy records). Never exposes `verify_cmd`, raw session IDs, prompts, environment variables, or raw command arguments.
 
 ## diff
 
@@ -106,35 +138,43 @@ Launch the specified editor or auto-detect `cursor`, `code`, then `zed`.
 
 ## verify
 
-`cage verify <id>` or `cage verify --all`
+`cage verify <id>...` or `cage verify --all`
 
 `--cmd <cmd>`, `--verify-timeout <seconds>`, `--unsafe-verify`
 
-Run checks in existing task worktrees without launching agents.
+`cage verify foo bar --cmd "cargo test" --verify-timeout 600` saves the overrides and checks each selected worktree in turn. Missing, busy or failing tasks and absent check commands cause a nonzero exit. Other valid tasks still run unless interrupted. No agent is launched and the primary binding is preserved.
 
 ## accept
 
 `cage accept <id>`
 
-`--squash`, `--keep`, `--prune-others`, `--allow-failed`
+`--squash`, `--keep`, `--allow-failed`
 
-Merge into the current branch after checking the task result and local file conflicts. Always refreshes verification state under the task lease before accepting, rejecting stale or legacy un-fingerprinted passes until `cage verify <id>` passes again.
+Merge the selected task into the current branch, optionally as one commit with `--squash`. Cage removes only the accepted task by default. `--keep` retains it. Other tasks may still be running. A stale or legacy un-fingerprinted pass requires a fresh `cage verify <id>`.
 
 ## wait
 
-`cage wait <ids...>` or `cage wait --all`
+`cage wait <id>...` or `cage wait --all`
 
 `--timeout <SECONDS>`, `--json`, `--require-all`
 
-Wait for existing tasks without stopping them. Ctrl+C/SIGTERM exits waiting without stopping background workers. `--timeout` exits non-zero when reached. `--json` prints `WaitSummaryJson` on stdout. Default requires at least one task to succeed. `--require-all` requires every target. Unrun `spawn` tasks (with no active worker) fail immediately.
+Wait for existing tasks without stopping them. Ctrl+C/SIGTERM exits waiting without stopping background workers. `--timeout` exits non-zero when reached. `--json` prints `WaitSummaryJson` on stdout. Default requires at least one task to succeed. `--require-all` requires every target. Idle tasks that have never run count as failures. Missing IDs fail the entire selection. When there are no tasks, `wait --all --json` still prints an empty summary and exits nonzero.
 
 ## clean
 
-`cage clean`
+`cage clean <id>...` or `cage clean --all`
 
-`--id <id>`, `--force`, `--dry-run`, `--json`
+`--force`, `--dry-run`, `--json`
 
-Clean one task by ID, or all tasks when omitted. `--dry-run` is a read-only preview (`--json` requires `--dry-run`). Active tasks are always blocked even with `--force`. Without `--dry-run`, `--force` discards unmerged branches, local edits, and untracked files.
+```sh
+cage clean foo bar --dry-run --json
+cage clean foo bar
+cage clean --all --dry-run
+```
+
+`clean` requires explicit targets even with `--force` or `--dry-run`. `--all` includes legacy task branches and orphaned metadata. It succeeds on an empty selection. `--dry-run` previews only the selected tasks without changes. Cage reports blockers per task. Blockers alone do not fail the preview. `--json` requires `--dry-run`. An unknown ID fails the selection, including previews.
+
+Cage acquires all selected task leases in stable order and checks every target before deleting any. Local edits, unmerged branches and unmerged detached HEAD commits block the batch. Git may still consider a squash-merged branch unmerged. **`--force` can discard all of these changes, including untracked files.** Active tasks, pending launches, Git-locked worktrees and directories that no longer match their Git registrations remain protected. Unexpected Git or filesystem errors during deletion may leave a partially completed batch. Check the report and `cage list` before retrying.
 
 ## Compare two patches with Git and Cage
 
@@ -233,31 +273,19 @@ Cage uses the task's saved command and timeout, falling back to repository setti
 
 Automatic and manual checks compare the branch, HEAD, index, modified files and non-ignored untracked files before and after the command. Paths copied or linked during environment setup are excluded. Keep build output in ignored directories. A pass covers the task worktree only. The target branch may have changed since the task started.
 
-`accept` rechecks under the task lease. Failed checks, worker errors, stopped tasks and unsuccessful agent exits require explicit CLI approval with `--allow-failed`. This flag cannot override active tasks, stale or pending checks, or local file conflicts. Tasks without configured checks can still be accepted after a successful run or manual `spawn`. Before either merge mode, Cage checks incoming paths for ignored files and file/directory collisions. If blocked, move the local files aside and inspect the task. A task snapshot commit may already exist and require a fresh check.
-
-## Task IDs, multi-agent runs, and `-r` resume semantics
-
-- **Task ID naming & auto-deduplication:** IDs are lowercased and keep ASCII letters, digits, `-`, and `_` (empty IDs become `task`. Windows reserved device names get a `task-` prefix).
-  - **Single task:** uses `--name <id>` (errors if `<id>` already exists and tells you to use `cage run -r <id> ...`) or `run-<Unix ms>` (auto-deduplicated on collision).
-  - **Multi-agent (`-a codex,claude` or `-a claude,claude`):** uses `<prefix>-<agent>` when an agent appears once, or `<prefix>-<agent>-1`, `<prefix>-<agent>-2`, ... when repeated or colliding, where `<prefix>` is `--name` or `run-<Unix ms>`.
-- **Branch naming & legacy compatibility:** New tasks are created on `cage/<id>/work` so OS sandboxes can restrict writes to `.git/refs/heads/cage/<id>/` and `.git/logs/refs/heads/cage/<id>/` without exposing sibling tasks' branches. Existing repositories with legacy `cage/<id>` branches remain fully compatible with `accept`, `clean`, `resume`, and discovery.
-- **Resuming tasks (`-r <id>`):** `-r` is mutually exclusive with `--name`, `--base`, and multi-agent lists. Cage calls `adapter.resume_command` **only** when continuing the **same adapter** on a task that has already run. If you switch adapters (`-r docs -a claude`) or target an unrun `cage spawn` worktree, Cage cleanly starts with `adapter.build_command`.
-- **Persisted verification config:** `verify` command and timeout are stored in `.cage/meta/<id>.json` and inherited automatically on `cage run -r <id>` and dashboard `r` unless overridden via `--verify` / `--verify-timeout`.
-- **Waiting in scripts & CI (`--wait`):** For a single task, `--wait` streams the log live to stdout and exits `0` only if the task exits `0` (not stopped) and passes verification (if configured). For multi-agent runs, `--wait` prints a summary table and exits `0` if at least one contender exits `0` and passes verification.
+`accept` rechecks under the task lease. Failed checks, worker errors, stopped tasks and unsuccessful agent exits require explicit CLI approval with `--allow-failed`. This flag cannot override active tasks, stale or pending checks, or local file conflicts. Tasks without configured checks can still be accepted after a successful run or `cage create`. Before either merge mode, Cage checks incoming paths for ignored files and file/directory collisions. If blocked, move the local files aside and inspect the task. A task snapshot commit may already exist and require a fresh check.
 
 ## Review, snapshots, and multi-terminal safety
 
-- **Repository and task locks** — `accept` holds `.cage/accept.lock` for the full duration of snapshot, merge/squash, rollback, and cleanup, while `accept` and `clean` acquire and hold sorted `TaskLease` locks (`.cage/locks/<id>.lock`) throughout the entire operation rather than releasing after a pre-check.
+- **Repository and task locks** — `accept` holds `.cage/accept.lock` and the selected task's `.cage/locks/<id>.lock` through snapshot, merge or squash, rollback and cleanup.
 - **Before merging** — Requires a clean main checkout and refuses detached `HEAD`. Before merging, Cage snapshots outstanding task changes while excluding recorded hydration copies and symlinks. Snapshots refuse untracked (`??`) sensitive files and newly staged additions, renames, or copies whose sensitive paths were absent at `base_commit` (e.g., `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa`). The exact names `.env.example`, `.env.sample`, and `.env.template` are exempt. On merge or squash conflicts, Cage aborts and restores the main checkout cleanly.
-- **Selective cleanup by default:** After a successful `accept`, **only the accepted worktree and branch are removed**. Pass `--keep` to retain all tasks, or `--prune-others` to discard all tasks (including unsaved edits). The two flags are mutually exclusive.
-- **Safe `clean`:** Uses `git worktree remove` and `git branch -d`, refusing dirty checkouts and unmerged branches (note that a squash merge leaves the original branch unmerged in Git history). **`--force` discards unmerged branches, local edits, and untracked files**, but active tasks remain blocked even with `--force`. Use `cage clean --dry-run [--json]` to preview items and blockers without changing anything.
 
 ## Troubleshooting
 
 - **`list --fast` shows `?` / `PASS?`:** `--fast` avoids Git work by design. Run `cage list` without `--fast` (or `cage show <id>`) for live change counts and fingerprint-verified `PASS` / `STALE`.
 - **A verification shows `STALE`:** the worktree changed after the check or the record predates verification fingerprints. Run `cage verify <id>` again. `accept` always refreshes verification state and refuses stale passes.
 - **A task shows `Sandbox Tier: unknown`:** no tier was persisted (for example, legacy metadata). `show --json` reports `sandbox_tier: null`.
-- **Logs contain escape codes or ConPTY noise:** use `cage logs <id> --plain` (or `cage run --wait --plain`). `--plain` and `--raw` cannot be combined.
+- **Logs contain escape codes or ConPTY noise:** use `cage logs <id> --plain` (or `cage run -c --wait --plain -- git status`). `--plain` and `--raw` cannot be combined.
 - **Untracked files are missing or truncated in `diff`:** pass `--include-untracked`. Sensitive and hydrated paths are skipped, binary/symlink files are summarized, previews cap at 64 KiB per file, and output caps at 256 KiB total.
-- **`cage wait` / `run --wait` exits while tasks are still running:** a timeout or Ctrl+C/SIGTERM ends only the wait. Inspect `cage list` and stop tasks with `cage stop <id>`. Unrun `spawn` tasks count as failed immediately.
-- **`clean` refuses a task:** active tasks are blocked even with `--force`. Wait for completion or run `cage stop <id>` first. Use `cage clean --dry-run [--json]` to preview items and blockers without changing anything.
+- **Interrupting a wait** — `cage wait` exits without stopping existing workers. On Unix or in a Windows console, pressing Ctrl+C during `run --wait` requests cancellation of the workers it launched. Check `cage list` for their status.
+- **`clean` refuses a task:** active tasks are blocked even with `--force`. Wait for completion or run `cage stop <id>` first. Use `cage clean <id> --dry-run [--json]` to preview items and blockers without changing anything.

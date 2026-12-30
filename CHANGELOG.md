@@ -5,6 +5,35 @@ All notable changes to `git-cage` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-30
+
+### Breaking changes and migration from v0.3.x
+
+| v0.3.x | v0.4.0 |
+| --- | --- |
+| `cage spawn foo` | `cage create foo` |
+| `cage run --name foo -a codex -p "Build"` | `cage run -c foo -a codex -p "Build"` |
+| `cage run -a codex -p "Build"` | `cage run -c -a codex -p "Build"` |
+| `cage run -r foo -p "Add tests"` or `cage run --resume foo -p "Add tests"` | `cage run foo -p "Add tests"` |
+| `cage run -r foo -a claude -p "Review"` on a Codex task | `cage run foo -a claude --one-shot -p "Review"` keeps Codex as the primary agent |
+| `cage run -- git status` | `cage run -c -- git status` |
+| `cage run -r foo -- cargo test` | `cage run foo -- cargo test` |
+| `cage clean --id foo` | `cage clean foo` |
+| `cage clean` | `cage clean --all` |
+| `cage accept foo --prune-others` | `cage accept foo`, then explicitly select other tasks with e.g. `cage clean bar baz` |
+
+- `run` requires an existing task ID unless you pass `-c` / `--create`. Use `--base` only when creating tasks. Use `run -c parser -a codex,claude -p "Optimize"` for parallel runs.
+- Supply exact lowercase task IDs. New task IDs cannot start with `-`; legacy tasks with a leading hyphen remain inspectable and cleanable (e.g. `cage clean -- -foo`). Invalid IDs are rejected.
+- `clean` always needs a target, even with `--force` or `--dry-run`. Preview repository-wide cleanup with `cage clean --all --dry-run`. Accepting a task never removes its siblings. The dashboard merge dialog no longer has a `p` toggle.
+- Existing metadata, worktrees and legacy `cage/<id>` branches remain usable. Automation retains JSON schema version 1.
+
+### Added
+
+- A task retains its primary agent and session across commands and independent reviews. Dashboard `r` follows the primary agent. Status and results show the current or last execution, and `cage show` / `cage show --json` report `primary_agent` and `primary_session` (`none`, `fresh`, `host`, or `exact`) without exposing raw session IDs.
+- Providing `-p` / `--prompt-file` without `-a` on an existing task defaults to the primary agent and forwards any arguments after `--` to that host CLI; omitting both `-a` and a prompt still runs `-- <cmd...>` as a generic command.
+- `--one-shot` starts an independent session on the **same files**. Edits remain in the task. Cage blocks same-agent reviews when they could displace the primary session. See [adapter support](docs/en/adapters.md).
+- `stop`, `verify` and `clean` accept multiple IDs or `--all`. Stop requests share a wait deadline. Verification reports per-task failures. Cleanup checks all selected tasks under their leases before deleting any.
+
 ## [0.3.2] - 2026-12-19
 
 ### Added

@@ -24,6 +24,7 @@ Cage enables automatic approval in the OS Filesystem tier (for Codex, Cage suppl
 
 ## Known limitations
 
+- `--one-shot` starts a separate conversation in the current worktree. It grants the same file access as a regular run with the same adapter and sandbox settings. Edits persist, and the host may retain its own history.
 - `git-cage` focuses exclusively on non-interactive streaming agent runs and does not host interactive native Agent TUIs or keyboard attachment.
 - On Unix without cgroups, a grandchild process that calls `setsid()` to leave its process group and outlives a parent that exits normally may escape cleanup.
 - On Windows, a brief window exists between process creation and Job Object assignment (fast-exiting commands during this window are handled cleanly without spurious errors).

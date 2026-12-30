@@ -4,7 +4,7 @@
 
 用 `cage --version`（`-V`）查看版本，用 `cage help <command>` 或 `cage <command> --help`（`-h`）查看详细帮助。
 
-[doctor](#doctor) · [init](#init) · [spawn](#spawn) · [run](#run) · [stop](#stop) · [ui](#ui) · [list](#list) · [show](#show) · [diff](#diff) · [compare](#compare) · [logs](#logs) · [open](#open) · [verify](#verify) · [accept](#accept) · [wait](#wait) · [clean](#clean)
+[doctor](#doctor) · [init](#init) · [create](#create) · [run](#run) · [stop](#stop) · [ui](#ui) · [list](#list) · [show](#show) · [diff](#diff) · [compare](#compare) · [logs](#logs) · [open](#open) · [verify](#verify) · [accept](#accept) · [wait](#wait) · [clean](#clean)
 
 ## doctor
 
@@ -20,33 +20,65 @@
 
 准备 `.cage/`。传入 `--write-config` 时仅在 `.cage.toml` 不存在时写入默认配置。
 
-## spawn
+## create
 
-`cage spawn <name>`
+`cage create <id> [--base <ref>]`
 
-`--base <ref>`
+从 `HEAD` 或指定提交创建任务分支（`cage/<id>/work`）和工作树，按[仓库配置](configuration.md)准备文件，分配端口并保存为 `IDLE` 任务。此时不会启动助手或后台 Worker。任务 ID 已存在时会报错。
 
-在 `cage/<id>/work` 分支上从 `HEAD` 或指定提交创建工作树并准备环境，不启动后台 Worker。
+请使用由小写 ASCII 字母、数字、短横线和下划线组成的非空 ID，新建任务不能以短横线开头，并避开 `con`、`nul` 等保留设备名。操作已有任务时请准确填写 ID，非法 ID 会被拒绝。历史遗留的短横线开头任务仍可列出、查看、验收、停止和清理（把选项写在 `--` 之前，例如 `cage clean -- -foo`）。
+
+旧版元数据、工作树和 `cage/<id>` 分支仍可使用。详见[迁移对照表](../../CHANGELOG.md#breaking-changes-and-migration-from-v03x)。
 
 ## run
 
+`cage run [OPTIONS] [ID] [-- <COMMAND>...]`
+
+### 选择或创建任务
+
+| 命令 | 效果 |
+| --- | --- |
+| `cage run foo -a codex -p "实现功能"` | 在已有任务 `foo` 中执行。首次正常运行时绑定 Codex。 |
+| `cage run foo -p "补充测试"` | 在同一工作树中向主助手追问。 |
+| `cage run -c foo -a codex -p "实现功能"` | 创建并启动 `foo`。若该任务已存在则报错。 |
+| `cage run foo --create -a codex -p "实现功能"` | 同样是创建并启动，`--create` 也可以写在 ID 后。 |
+| `cage run -c -a codex -p "实现功能"` | 自动创建名为 `run-<Unix 毫秒>` 的任务，撞名时会追加后缀。 |
+| `cage run -c smoke -- git status --short` | 创建 `smoke` 并运行普通命令，任务保持未绑定。 |
+| `cage run foo -- cargo test` | 在已有的 `foo` 中运行普通命令，保留原有主绑定。 |
+
+省略 `-c` / `--create` 时，必须提供已存在的任务 ID。只有创建新任务时才能使用 `--base <ref>` 或多个 `-a` / `--agent` 值。Cage 在批量创建前检查所需的可执行文件。每个助手均从同一提交开始，在各自独立的工作树中运行。
+
 ```sh
-cage run -a codex,claude --name ttl -p "Expire cached entries after their TTL" --verify "cargo test" --ui
-cage run -a codex,codex --name parser --prompt-file task.txt --wait --json
-cage run --wait --plain -- git status --short --branch
+cage run -c ttl -a codex,claude -p "让缓存条目在 TTL 结束后过期" --verify "cargo test" --ui
+cage run -c parser -a codex,codex --prompt-file task.txt --wait --json
+cage run -c --wait --plain -- git status --short --branch
 ```
 
-[助手权限](security.md) · [JSON 格式](automation.md)
+前两个例子分别生成 `ttl-codex`、`ttl-claude` 和 `parser-codex-1`、`parser-codex-2`。重复的助手会依次编号。自动生成的 ID 如果撞名，会额外增加后缀。可以用 `cage list` 确认实际名称。
 
-`-a, --agent <a,b>`、`-p, --prompt <text>`、`--prompt-file <PATH>`、`-r, --resume <id>`、`--name <id>`、`--base <ref>`、`--verify <cmd>`、`--verify-timeout <SECONDS>`、`--wait`、`--require-all`、`--plain`、`--raw`、`--ui`、`--json`、`--no-sandbox`、`--unsafe-verify`、`--unsafe-auto-approve`、`-- <cmd...>`
+### 助手、提示词与独立运行
 
-启动独立后台 Worker，或通过 `-r <id>` 续跑已有任务。给 `-p` 或 `--prompt-file` 传入 `-` 可从 stdin 读取 UTF-8 提示词（与 `--ui` 互斥）。默认打印启动的任务 ID 后立即返回终端。单独使用 `--json`（不带 `--wait`）输出已启动任务元数据的 JSON 数组（`id`、`agent`、`branch`、`path`、`port`、`log_path`）。`--wait` 阻塞等待并流式输出（多任务打印汇总表），`--wait --json` 仅在 stdout 输出 `WaitSummaryJson`。`--require-all` 必须与 `--wait` 同用，要求所有启动的任务均成功（默认至少一个成功）。`--plain` 从 `--wait` 输出中剥离 ANSI/ConPTY 控制序列，`--raw` 保留原始字节（默认）。两者都要求配合 `--wait`，且彼此互斥、也与 `--json` 互斥。`--ui` 打开 `cage ui` 并聚焦首个启动的任务。
+- 助手必须使用 `-p` / `--prompt <text>` 或 `--prompt-file <path>` 提供非空提示词。两者都可以传入 `-` 从 stdin 读取 UTF-8 文本。stdin 与 `--ui` 互斥。
+- 显式指定 `-a`，或在已有已绑定任务上提供 `-p` / `--prompt-file` 时，`--` 之后的参数传给所选或主助手 CLI。未指定 `-a` 且不带提示词时，`-- <command>...` 执行普通命令，即使任务已有主助手。普通命令不接受提示词。
+- 任务绑定后，省略 `-a` 追问或显式指定相同助手都会按[适配器能力](adapters.md)恢复主会话。临时使用其他助手需要 `--one-shot`。
+- `cage run foo -a claude --one-shot -p "审查代码"` 会在**同一工作树**中另开会话。文件改动保留，任务显示本次执行的结果。普通续跑和工作台 `r` 仍然指向原主助手和主会话。
+- `--one-shot` 仅适用于已有任务和单个助手。未绑定任务需显式指定 `-a`，执行后仍未绑定。已绑定任务默认使用主助手，但只有精确绑定会话后，才能用同一助手进行独立审查。`--one-shot` 不能与普通命令或 `--create` 同用。
+
+### 执行与输出
+
+- 默认启动独立后台 Worker 并返回任务 ID。每个任务同一时间只能有一次运行或验收。`--ui` 打开工作台并聚焦首个启动的任务，与 `--wait` 和 `--json` 互斥。
+- `--verify <cmd>` 和 `--verify-timeout <seconds>` 设置验收命令和超时时间，之后续跑和工作台追问会沿用这些配置。助手或命令成功退出后会执行验收。`--no-sandbox`、`--unsafe-verify` 和 `--unsafe-auto-approve` 详见[助手权限](security.md)。
+- `--wait` 在单任务时流式输出已保存的日志，在多任务时打印汇总表。任务退出码为 0 且通过验收（若已配置）才算成功。默认至少一个任务成功即可。配合 `--require-all` 则要求全部成功。
+- `--plain` 去除 ANSI 和 ConPTY 控制序列，`--raw` 保留原始字节（默认）。两者均要求配合 `--wait`，彼此互斥且与 `--json` 互斥。
+- `--json` 输出启动任务的元数据数组（`id`、`agent`、`branch`、`path`、`port`、`log_path`）。`--wait --json` 仅在 stdout 输出[最终汇总](automation.md)。
 
 ## stop
 
-`cage stop <id>` 或 `cage stop --all`
+`cage stop <id>...` 或 `cage stop --all`
 
-通过跨平台停止哨兵安全停止指定活动任务或仓库内全部活动任务。
+`cage stop foo bar` 会先向两个任务的运行或验收进程发送停止请求，再统一等待，整批最多等待 10 秒。Worker 通过各自的哨兵文件接收请求。已空闲的任务无需处理。若任务不存在或停止失败，其余目标仍会被处理，命令最终以非零状态退出。当前没有活动任务时，`stop --all` 成功退出。
+
+`stop`、`verify`、`wait` 和 `clean` 均要求提供一个或多个 ID，或显式指定 `--all`，两者互斥。重复 ID 只处理一次。非法 ID 会使整批选择被拒绝。
 
 ## ui
 
@@ -62,7 +94,7 @@ cage run --wait --plain -- git status --short --branch
 
 `--fast`、`--json`
 
-以表格或 JSON 显示任务 ID、助手、状态（`ACTIVE`、`VERIFYING`、`EXITED(code)`、`ERROR`、`KILLED`、`IDLE`）、分支、端口、验证结果、耗时（`DURATION`）、改动文件数及 `last_error`。`--fast` 不对每个任务调用 Git：改动数显示为 `?`（JSON 为 `changes: null`），尚未重新核验指纹的通过结果显示 `PASS?`，旧版缺少指纹的通过结果显示 `STALE`。不带 `--fast` 的普通 `list` 会重新校验指纹并显示 `PASS` 或 `STALE`。JSON 行包含 `started_at_ms`、`finished_at_ms`、`duration_ms`、`changes` 与 `last_error`。
+以表格或 JSON 显示任务 ID、当前或最近一次执行的助手、状态（`ACTIVE`、`VERIFYING`、`EXITED(code)`、`ERROR`、`KILLED`、`IDLE`）、分支、端口、验证结果、耗时（`DURATION`）、改动文件数及 `last_error`。`--fast` 不对每个任务调用 Git：改动数显示为 `?`（JSON 为 `changes: null`），尚未重新核验指纹的通过结果显示 `PASS?`，旧版缺少指纹的通过结果显示 `STALE`。不带 `--fast` 的普通 `list` 会重新校验指纹并显示 `PASS` 或 `STALE`。JSON 行包含 `started_at_ms`、`finished_at_ms`、`duration_ms`、`changes` 与 `last_error`。
 
 ## show
 
@@ -70,7 +102,7 @@ cage run --wait --plain -- git status --short --branch
 
 `--json`
 
-显示单个任务的详细元数据与状态，包括实际持久化的 `sandbox_tier`（未记录沙箱级别时，例如旧版元数据，文本显示 `unknown`、JSON 返回 `null`）。绝不暴露 `verify_cmd`、提示词、环境变量或原始命令参数。
+显示单个任务的详细元数据与状态，包括 `primary_agent`、`primary_session`（`none`、`fresh`、`host` 或 `exact`）、当前或最近执行者 `agent`，以及实际持久化的 `sandbox_tier`（未记录沙箱级别时，例如旧版元数据，文本显示 `unknown`、JSON 返回 `null`）。绝不暴露 `verify_cmd`、原始会话 ID、提示词、环境变量或原始命令参数。
 
 ## diff
 
@@ -106,35 +138,43 @@ cage run --wait --plain -- git status --short --branch
 
 ## verify
 
-`cage verify <id>` 或 `cage verify --all`
+`cage verify <id>...` 或 `cage verify --all`
 
 `--cmd <cmd>`、`--verify-timeout <秒>`、`--unsafe-verify`
 
-在现有任务工作树中重新验收，无需运行 Agent。
+`cage verify foo bar --cmd "cargo test" --verify-timeout 600` 保存指定的命令和超时时间，再依次验收各个工作树。任务不存在、忙碌、验收失败或缺少命令时，最终返回非零退出码。除非操作被中断，其他有效任务仍会继续验收。手动验收不启动助手，保留原来的主绑定。
 
 ## accept
 
 `cage accept <id>`
 
-`--squash`、`--keep`、`--prune-others`、`--allow-failed`
+`--squash`、`--keep`、`--allow-failed`
 
-检查任务结果与本地文件冲突后合并到当前分支。合并前始终在任务租约下刷新验证状态，拒绝过期或旧版无指纹的通过结果，直到 `cage verify <id>` 重新通过。
+将所选任务合并到当前分支。可用 `--squash` 将改动合为一次提交。默认只删除被采纳的任务，`--keep` 会保留该任务。其他任务可继续运行。过期或旧版缺少指纹的通过记录需要重新执行 `cage verify <id>`。
 
 ## wait
 
-`cage wait <ids...>` 或 `cage wait --all`
+`cage wait <id>...` 或 `cage wait --all`
 
 `--timeout <SECONDS>`、`--json`、`--require-all`
 
-等待已有任务完成，但不会停止它们。Ctrl+C/SIGTERM 只退出等待命令，不会停止后台 Worker。达到 `--timeout` 时以非零状态退出。`--json` 在 stdout 输出 `WaitSummaryJson`。默认要求至少一个任务成功，`--require-all` 要求全部目标任务成功。尚未运行的 `spawn` 任务会立即判定失败。
+等待已有任务完成，但不会停止它们。Ctrl+C/SIGTERM 只退出等待命令，不会停止后台 Worker。达到 `--timeout` 时以非零状态退出。`--json` 在 stdout 输出 `WaitSummaryJson`。默认要求至少一个任务成功，`--require-all` 要求全部目标任务成功。从未运行的空闲任务计为失败。目标 ID 不存在时整批报错。没有任务时，`wait --all --json` 仍会输出空汇总并以非零状态退出。
 
 ## clean
 
-`cage clean`
+`cage clean <id>...` 或 `cage clean --all`
 
-`--id <id>`、`--force`、`--dry-run`、`--json`
+`--force`、`--dry-run`、`--json`
 
-按 ID 清理单个任务，省略 `--id` 时清理全部任务。`--dry-run` 为只读预览（`--json` 必须配合 `--dry-run`）。即使指定 `--force`，活动任务也始终会被阻止清理。未使用 `--dry-run` 时，`--force` 会丢弃未合并分支、本地改动与未跟踪文件。
+```sh
+cage clean foo bar --dry-run --json
+cage clean foo bar
+cage clean --all --dry-run
+```
+
+`clean` 必须指定目标，使用 `--force` 或 `--dry-run` 时也一样。`--all` 包含旧版任务分支和孤儿元数据，没有目标时成功退出。`--dry-run` 只读预览所选任务，逐项显示阻塞原因。存在阻塞本身不会使预览失败。`--json` 必须配合 `--dry-run`。未知 ID 会导致整批报错，预览时也如此。
+
+Cage 按稳定顺序取得所有目标的任务租约，统一预检后再开始删除。存在本地改动、未合并分支或分离 HEAD 上未合并的提交时会阻止整批清理。压缩合并后 Git 仍可能将任务分支视为未合并。**`--force` 可能丢弃上述全部改动，包括未跟踪文件。** 活动任务、启动中的任务、被 Git 锁定的工作树及与 Git 登记不符的目录仍受保护。若删除过程中出现意外的 Git 或文件系统错误，可能只完成了部分清理。重试前请查看命令报告和 `cage list`。
 
 ## 用 Git 和 Cage 比较两个补丁
 
@@ -233,31 +273,19 @@ cage verify ttl-codex
 
 自动和手动验收都会比对命令执行前后的分支、HEAD、暂存区、工作区修改及未被忽略的未跟踪文件，排除环境准备时复制或链接的路径。建议将构建产物放在 Git 已忽略的目录。验收结果只覆盖任务工作树，目标分支在此期间可能已有新改动。
 
-`accept` 持有任务锁时会再次检查结果。验收失败、Worker 出错、任务被停止或 Agent 退出失败时，需要在 CLI 显式传入 `--allow-failed` 批准合并。这个选项无法跳过活动任务锁、过期或进行中的验收以及本地文件保护。未配置验收的任务在成功运行或手动 `spawn` 后仍可正常合并。普通合并和压缩合并都会预检主工作区中的忽略文件及文件与目录冲突。被拦截后请先移开冲突文件，再检查任务分支。此时任务分支可能已经生成快照提交，需要重新验收。
-
-## 任务 ID、多助手并发与 `-r` 续跑规则
-
-- **任务 ID 命名与自动去重：** ID 转小写后仅保留 ASCII 字母、数字、`-` 和 `_`（为空时使用 `task`，Windows 保留设备名自动加 `task-` 前缀）。
-  - **单任务：** 传 `--name <id>` 时直接使用该 ID（若已存在则报错并提示改用 `cage run -r <id> ...`）。省略 `--name` 时为 `run-<Unix 毫秒>`（撞名自动去重）。
-  - **多助手并发（`-a codex,claude` 或 `-a claude,claude`）：** 列表中只出现一次的助手命名为 `<前缀>-<助手名>`，重复或撞名时自动追加 `-1`、`-2` 等后缀。`<前缀>` 优先取 `--name`，否则取 `run-<Unix 毫秒>`。
-- **分支命名与旧版本兼容：** 新建任务默认使用 `cage/<id>/work` 分支，使 OS 沙箱能够将写权限精确收口到 `.git/refs/heads/cage/<id>/` 与 `.git/logs/refs/heads/cage/<id>/`。已有仓库中的旧 `cage/<id>` 分支仍完全兼容 `accept`、`clean`、`resume` 与自动发现。
-- **智能续跑（`-r <id>`）：** `-r` 与 `--name`、`--base` 及多助手列表互斥。仅当**沿用同一适配器且该任务已有运行记录**时才调用 `adapter.resume_command`。若切换了不同适配器（如 `-r docs -a claude`）或对 `cage spawn` 创建的空工作树首次执行，则调用 `adapter.build_command`。
-- **持久化验证配置：** `verify` 命令与超时时间会持久化在 `.cage/meta/<id>.json` 中，`cage run -r <id>` 与仪表盘 `r` 追问默认自动沿用，传入 `--verify` / `--verify-timeout` 时覆盖并更新。
-- **脚本与 CI 等待模式（`--wait`）：** 单任务实时向 stdout 流式输出日志，并在任务退出码为 0（未被停止）且验证通过（若已配置）时返回 0。多任务等待全部完成后打印汇总表，至少有一个方案退出码为 0 且通过验证即返回 0。
+`accept` 持有任务锁时会再次检查结果。验收失败、Worker 出错、任务被停止或 Agent 退出失败时，需要在 CLI 显式传入 `--allow-failed` 批准合并。这个选项无法跳过活动任务锁、过期或进行中的验收以及本地文件保护。未配置验收的任务在成功运行或手动 `cage create` 后仍可正常合并。普通合并和压缩合并都会预检主工作区中的忽略文件及文件与目录冲突。被拦截后请先移开冲突文件，再检查任务分支。此时任务分支可能已经生成快照提交，需要重新验收。
 
 ## 审查、快照与多终端并发安全机制
 
-- **仓库锁和任务锁** `accept` 全程持有 `.cage/accept.lock`，防止多终端并发合并破坏主工作区状态。`accept` 与 `clean` 全程按序持有对应任务（以及 `--prune-others` 涉及的全部任务）的 `TaskLease`（`.cage/locks/<id>.lock`），避免检查后提前释放锁。
+- **仓库锁和任务锁** — `accept` 在创建快照、合并或压缩合并、回滚和清理期间，全程持有 `.cage/accept.lock` 和所选任务的 `.cage/locks/<id>.lock`。
 - **`accept` 安全护栏：** 要求主工作区干净，并拒绝在分离 `HEAD` 状态下合并。合并前会自动为任务未提交改动打快照（自动排除环境准备时记录的复制文件和符号链接），并拒绝自动提交未跟踪（`??`）敏感文件以及在 `base_commit` 中不存在的新增/重命名/复制暂存敏感路径（如 `.env`、`.env.*`、`*.pem`、`*.key`、`id_rsa`）。文件名恰好为 `.env.example`、`.env.sample`、`.env.template` 的模板可通过检查。合并或压缩合并发生冲突时会自动中止并还原主工作区。
-- **默认清理范围** `accept` 成功后默认**只删除被采纳任务的工作树与分支**。使用 `--keep` 保留全部任务，使用 `--prune-others` 一并丢弃其余任务（含未保存改动），两选项互斥。
-- **安全清理 `clean`：** 使用 `git worktree remove` 和 `git branch -d`，默认拒绝清理脏工作树与未合并分支（注意压缩合并后 Git 仍可能视原分支为未合并）。**`--force` 会丢弃未合并分支、本地改动和未跟踪文件**，但即使使用 `--force`，活动任务仍会被阻止清理。可使用 `cage clean --dry-run [--json]` 只读预览将清理的项目与阻塞原因，不修改任何内容。
 
 ## 故障排查
 
 - **`list --fast` 显示 `?` / `PASS?`：** `--fast` 按设计跳过 Git 检查。请运行不带 `--fast` 的 `cage list`（或 `cage show <id>`）获取实时改动数与经指纹核验的 `PASS` / `STALE`。
 - **验收显示 `STALE`：** 验收后工作树发生了改动，或记录早于验证指纹机制。请重新运行 `cage verify <id>`。`accept` 始终会刷新验证状态并拒绝过期的通过结果。
 - **任务显示 `Sandbox Tier: unknown`：** 未持久化沙箱级别（例如旧版元数据）。`show --json` 报告 `sandbox_tier: null`。
-- **日志包含转义码或 ConPTY 噪声：** 使用 `cage logs <id> --plain`（或 `cage run --wait --plain`）。`--plain` 与 `--raw` 不能同时使用。
+- **日志包含转义码或 ConPTY 噪声：** 使用 `cage logs <id> --plain`（或 `cage run -c --wait --plain -- git status`）。`--plain` 与 `--raw` 不能同时使用。
 - **`diff` 中缺少未跟踪文件或内容被截断：** 传入 `--include-untracked`。敏感文件和已水合路径会被跳过，二进制/符号链接文件仅做摘要，单文件预览上限 64 KiB，总输出上限 256 KiB。
-- **`cage wait` / `run --wait` 在任务仍在运行时退出：** 超时或 Ctrl+C/SIGTERM 只会结束本次等待。请用 `cage list` 查看状态，并用 `cage stop <id>` 停止任务。尚未运行的 `spawn` 任务会立即计为失败。
-- **`clean` 拒绝清理任务：** 即使使用 `--force`，活动任务也会被阻止。请等待其完成或先运行 `cage stop <id>`。可使用 `cage clean --dry-run [--json]` 只读预览将清理的项目与阻塞原因。
+- **中断等待** — 中断 `cage wait` 不会停止已有 Worker。在 Unix 或 Windows 控制台中，按 Ctrl+C 中断 `run --wait` 会请求停止本次启动的 Worker。请用 `cage list` 查看其状态。
+- **`clean` 拒绝清理任务：** 即使使用 `--force`，活动任务也会被阻止。请等待其完成或先运行 `cage stop <id>`。可使用 `cage clean <id> --dry-run [--json]` 只读预览将清理的项目与阻塞原因。

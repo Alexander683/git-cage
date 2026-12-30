@@ -5,13 +5,18 @@ mod wait;
 
 pub(super) use dashboard::{dashboard, UiLaunchOptions};
 use prepare::{allocate_task_ids, create_task_record, rollback_created, sandbox_policy};
-pub(super) use prepare::{resolve_verify_extra_rw_paths, spawn, worktree_policy};
-use stop::stop_and_wait;
-pub(super) use stop::{stop_all, stop_task, StopOutcome};
+pub(super) use prepare::{create, resolve_verify_extra_rw_paths, worktree_policy};
+pub(super) use stop::stop_tasks;
+use stop::{stop_and_wait, stop_task, StopOutcome};
 use wait::wait_for_tasks;
 
 use crate::{
-    adapter::{self, CommandSpec},
+    adapter::{
+        self,
+        session::{RunMode, SessionPlan},
+        CommandSpec,
+    },
+    cli::RunOptions,
     config::{CageConfig, VerifyConfig},
     git::{
         self,
@@ -34,28 +39,6 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-
-#[derive(Default)]
-pub(super) struct RunOptions {
-    pub(super) agent: Vec<String>,
-    pub(super) prompt: Option<String>,
-    pub(super) prompt_file: Option<PathBuf>,
-    pub(super) resume: Option<String>,
-    pub(super) name: Option<String>,
-    pub(super) base: Option<String>,
-    pub(super) verify: Option<String>,
-    pub(super) verify_timeout: Option<u64>,
-    pub(super) wait: bool,
-    pub(super) require_all: bool,
-    pub(super) plain: bool,
-    pub(super) raw: bool,
-    pub(super) ui: bool,
-    pub(super) json: bool,
-    pub(super) no_sandbox: bool,
-    pub(super) unsafe_verify: bool,
-    pub(super) unsafe_auto_approve: bool,
-    pub(super) passthrough: Vec<String>,
-}
 
 struct LaunchedTask {
     id: String,
@@ -83,9 +66,9 @@ struct LaunchFlags {
     append_log: bool,
 }
 
-struct PreparedLaunch {
+struct PreparedLaunch<'a> {
     job: WorkerJob,
-    lease: TaskLease,
+    startup: worker::Startup<'a>,
     branch: String,
     port: u16,
 }
@@ -93,9 +76,48 @@ struct PreparedLaunch {
 struct ResolvedAgent {
     agent_id: String,
     command: CommandSpec,
+    session: SessionPlan,
 }
 
-pub(super) fn run(options: RunOptions) -> Result<()> {
+impl RunOptions {
+    fn validate(&mut self) -> Result<()> {
+        let has_prompt = self.prompt.is_some() || self.prompt_file.is_some();
+        if let Some(id) = &self.id {
+            if self.create {
+                worktree::validate_new_id(id)?;
+            } else {
+                worktree::validate_id(id)?;
+            }
+        } else if !self.create {
+            bail!("Missing task ID. Use cage run <ID> -p <text> or cage run --create [ID] -a <agent> -p <text>.");
+        }
+        if !self.create && self.agent.len() > 1 {
+            bail!("Multiple agents require --create. Use cage run -c parser -a codex,claude -p \"...\".");
+        }
+        if self.agent.iter().any(|name| name.trim().is_empty()) {
+            bail!("Specify at least one non-empty agent via -a/--agent");
+        }
+        if self.agent.iter().any(|a| a == "generic") && has_prompt {
+            bail!("Generic commands do not accept -p/--prompt or --prompt-file");
+        }
+        if self.create && self.agent.is_empty() && self.passthrough.is_empty() {
+            bail!("Specify -a/--agent or use -- <cmd...>. For example, cage run -c -- git status.");
+        }
+        if self.create && self.agent.is_empty() && has_prompt {
+            bail!("Specify -a/--agent to run a prompt, or omit -p/--prompt-file to run a generic command after --");
+        }
+        if self.one_shot
+            && (self.agent.iter().any(|a| a == "generic")
+                || (self.agent.is_empty() && !has_prompt && !self.passthrough.is_empty()))
+        {
+            bail!("--one-shot requires an agent and cannot be used with a generic command");
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn run(mut options: RunOptions) -> Result<()> {
+    options.validate()?;
     let shutdown = options.wait.then(SignalShutdown::new).transpose()?;
     let ctx = git::discover(Path::new("."))?;
     let config = CageConfig::load(&ctx.repo_root)?;
@@ -166,7 +188,7 @@ fn resolve_prompt(
     let file = options.prompt_file.as_deref();
     // A restarted stdin or FIFO read may never see EOF. Keep the CLI responsive
     // to the first signal even before there is a task to stop.
-    if cfg!(unix) && shutdown.is_some() && (prompt == Some("-") || file.is_some()) {
+    if shutdown.is_some() && (prompt == Some("-") || file.is_some()) {
         use std::sync::mpsc::{self, RecvTimeoutError};
         let (tx, rx) = mpsc::channel();
         let source = file.unwrap_or(Path::new("-")).to_owned();
@@ -250,7 +272,7 @@ impl<'a> AdapterPolicy<'a> {
 fn prepare_adapter_command(
     policy: &mut AdapterPolicy<'_>,
     agent: Option<&str>,
-    resume_agent: Option<&str>,
+    mode: RunMode<'_>,
 ) -> Result<ResolvedAgent> {
     let adapter = adapter::resolve_adapter(agent, policy.passthrough, policy.config)?;
     if adapter.id() != "generic" {
@@ -262,14 +284,18 @@ fn prepare_adapter_command(
         policy.effective_unsafe,
         &mut policy.warned,
     )?;
-    let command = if resume_agent == Some(adapter.id()) {
-        adapter.resume_command(policy.prompt, auto_approve, policy.passthrough)?
-    } else {
-        adapter.build_command(policy.prompt, auto_approve, policy.passthrough)?
-    };
+    let (command, session) = adapter::session::prepare(
+        adapter.as_ref(),
+        policy.config.adapters.contains_key(adapter.id()),
+        mode,
+        policy.prompt,
+        auto_approve,
+        policy.passthrough,
+    )?;
     Ok(ResolvedAgent {
         agent_id: adapter.id().to_owned(),
         command,
+        session,
     })
 }
 
@@ -279,15 +305,12 @@ fn resolve_agents(
     options: &RunOptions,
     prompt: Option<&str>,
 ) -> Result<Vec<ResolvedAgent>> {
-    if options.agent.iter().any(|name| name.trim().is_empty()) {
-        bail!("Specify at least one non-empty agent via -a/--agent");
-    }
     let mut policy = AdapterPolicy::new(config, options, prompt);
     let count = options.agent.len().max(1);
     let mut resolved = Vec::with_capacity(count);
     for index in 0..count {
         let agent = options.agent.get(index).map(String::as_str);
-        let agent = prepare_adapter_command(&mut policy, agent, None)?;
+        let agent = prepare_adapter_command(&mut policy, agent, RunMode::Start)?;
         // Preflight before creating any tasks. Resolve relative shims in the actual checkout.
         adapter::resolve::find_executable(&agent.command.program, &ctx.repo_root)?;
         resolved.push(agent);
@@ -313,11 +336,8 @@ fn dispatch(
     let prompt = resolve_prompt(options, shutdown);
     check_shutdown(shutdown)?;
     let resolved_prompt = prompt?;
-    if let Some(id) = &options.resume {
-        if options.agent.len() > 1 {
-            bail!("--resume cannot be combined with multiple --agent values");
-        }
-
+    if !options.create {
+        let id = options.id.as_deref().context("Missing task ID")?;
         return dispatch_resume_with_shutdown(
             ctx,
             config,
@@ -332,11 +352,8 @@ fn dispatch(
     let disabled = options.no_sandbox || config.sandbox.disable;
     let verify = VerifyOptions::resolve(config, options.verify.clone(), options.verify_timeout)?;
     let mut existing = worktree::existing_task_ids(ctx)?;
-    let ids = allocate_task_ids(&mut existing, options.name.as_deref(), &options.agent)?;
-    let base_commit = git::run_git(
-        &ctx.repo_root,
-        &["rev-parse", options.base.as_deref().unwrap_or("HEAD")],
-    )?;
+    let ids = allocate_task_ids(&mut existing, options.id.as_deref(), &options.agent)?;
+    let base_commit = prepare::resolve_base(ctx, options.base.as_deref())?;
 
     let single = resolved.len() == 1;
     let mut prepared = Vec::with_capacity(resolved.len());
@@ -345,22 +362,24 @@ fn dispatch(
     for (id, agent) in ids.into_iter().zip(resolved) {
         let result = (|| {
             check_shutdown(shutdown)?;
-            let (record, _, lease) = create_task_record(
-                ctx,
-                config,
-                &id,
-                &base_commit,
-                Some(agent.agent_id),
-                &verify,
-            )?;
-            created.push(id);
+            let (record, _, lease) =
+                create_task_record(ctx, config, &id, &base_commit, true, &verify)?;
+            let reservation = match worktree::reserve_launch(ctx, &id, &lease) {
+                Ok(reservation) => reservation,
+                Err(error) => {
+                    worktree::rollback_worktree(ctx, &id, lease)
+                        .with_context(|| format!("Could not roll back {id} after {error:#}"))?;
+                    return Err(error);
+                }
+            };
+            created.push(reservation);
             check_shutdown(shutdown)?;
             PreparedLaunch::new(
                 ctx,
                 config,
                 record,
                 lease,
-                agent.command,
+                agent,
                 LaunchFlags {
                     disabled,
                     unsafe_verify: options.unsafe_verify,
@@ -379,7 +398,7 @@ fn dispatch(
             }
             Err(error) => {
                 drop(prepared);
-                return Err(rollback_created(ctx, &created, error));
+                return Err(rollback_created(ctx, created, error));
             }
         }
     }
@@ -395,33 +414,37 @@ fn dispatch(
     if let Err(error) = result {
         // The iterator has released every unlaunched lease. Keep interrupted
         // attempts inspectable, just as if the signal arrived in wait_for_tasks.
-        let (started, pending) = created.split_at(launched.len());
+        let started: Vec<_> = launched.iter().map(|task| task.id.clone()).collect();
         let interrupted = check_shutdown(shutdown).err();
-        let stopped = stop_and_wait(ctx, started, Duration::from_secs(5));
-        let rollback = if interrupted.is_some() || stopped.is_err() {
-            pending
-        } else {
-            &created
-        };
+        let stopped = stop_and_wait(ctx, &started, Duration::from_secs(5));
+        if interrupted.is_some() || stopped.is_err() {
+            created.drain(..launched.len());
+        }
         let mut error = interrupted.unwrap_or(error);
         if let Err(stop) = stopped {
             error = error.context(format!("Could not stop launched tasks: {stop:#}"));
         }
-        return Err(rollback_created(ctx, rollback, error));
+        return Err(rollback_created(ctx, created, error));
     }
     Ok(launched)
 }
 
-impl PreparedLaunch {
+impl<'a> PreparedLaunch<'a> {
     fn new(
-        ctx: &RepoContext,
+        ctx: &'a RepoContext,
         config: &CageConfig,
         record: WorktreeRecord,
         lease: TaskLease,
-        mut command: CommandSpec,
+        agent: ResolvedAgent,
         flags: LaunchFlags,
     ) -> Result<Self> {
+        let ResolvedAgent {
+            agent_id,
+            mut command,
+            session,
+        } = agent;
         adapter::resolve::resolve_executable(&mut command, &record.path)?;
+        let startup = worker::Startup::new(ctx, &record.id, lease);
         let policy = sandbox_policy(ctx, &record, config, &command, flags.disabled)?;
         let verify_sandbox = !flags.disabled
             && !flags.unsafe_verify
@@ -430,7 +453,8 @@ impl PreparedLaunch {
         let task = record.task;
         let job = WorkerJob {
             id: task.id,
-            agent_label: task.agent.context("Missing task agent")?,
+            agent_label: agent_id,
+            session,
             command,
             extra_env: Vec::new(),
             verify_cmd: record.verify_cmd,
@@ -445,7 +469,7 @@ impl PreparedLaunch {
         };
         Ok(Self {
             job,
-            lease,
+            startup,
             branch: task.branch,
             port: task.port,
         })
@@ -469,11 +493,9 @@ impl PreparedLaunch {
         job.extra_env
             .push(("CAGE_PORT".into(), self.port.to_string()));
         job.extra_env.push(("CAGE_TASK_ID".into(), job.id.clone()));
-        let job_path = worker::write_job(ctx, job)?;
-        if let Err(error) = worker::launch_worker(ctx, &job_path, self.lease) {
-            let _ = fs::remove_file(&job_path);
-            return Err(error.context(format!("Starting worker for task '{}'", job.id)));
-        }
+        self.startup
+            .launch(job)
+            .with_context(|| format!("Starting worker for task '{}'", job.id))?;
         Ok(LaunchedTask {
             id: self.job.id,
             agent: self.job.agent_label,
@@ -484,6 +506,46 @@ impl PreparedLaunch {
             log_tracker,
         })
     }
+}
+
+fn select_execution<'a>(
+    record: &'a WorktreeRecord,
+    request: &'a RunOptions,
+    has_prompt: bool,
+) -> Result<(&'a str, RunMode<'a>)> {
+    use worktree::PrimarySession;
+    let primary = record.primary_agent();
+    let explicit = request.agent.first().map(String::as_str);
+    if explicit == Some("generic")
+        || (explicit.is_none() && !has_prompt && !request.passthrough.is_empty())
+    {
+        return Ok(("generic", RunMode::Independent));
+    }
+    let id = &record.id;
+    let Some(agent) = explicit.or(primary) else {
+        bail!(
+            "Task '{id}' has no primary agent. Specify -a/--agent, e.g. cage run {id} -a codex -p \"...\", or run cage run {id} -- git status."
+        );
+    };
+    if request.one_shot {
+        if primary == Some(agent) && !matches!(record.primary_session(), PrimarySession::Exact(_)) {
+            bail!("Cannot use --one-shot with '{agent}' without an exact primary session ID. Choose a different agent with -a or create another task.");
+        }
+        return Ok((agent, RunMode::Independent));
+    }
+    if let Some(owner) = primary {
+        if owner != agent {
+            bail!(
+                "Task '{id}' is bound to '{owner}'. For an independent review use cage run {id} --one-shot -a {agent} -p \"...\"."
+            );
+        }
+    }
+    let mode = match record.primary_session() {
+        PrimarySession::Fresh => RunMode::Start,
+        PrimarySession::Host => RunMode::Resume(None),
+        PrimarySession::Exact(session) => RunMode::Resume(Some(session)),
+    };
+    Ok((agent, mode))
 }
 
 fn dispatch_resume(
@@ -506,33 +568,21 @@ fn dispatch_resume_with_shutdown(
     shutdown: Option<&SignalShutdown>,
 ) -> Result<LaunchedTask> {
     check_shutdown(shutdown)?;
-    let id = worktree::sanitize_id(id);
-    worktree::load_metadata(ctx, &id)?.with_context(|| format!("Unknown task '{id}'"))?;
-    let lease = worktree::acquire_launch_lease(ctx, &id)?;
-    let mut record = worktree::load_resume_record(ctx, &id)?;
+    worktree::validate_id(id)?;
+    worktree::load_metadata(ctx, id)?
+        .with_context(|| format!("Unknown task '{id}'. Create it with cage create {id}."))?;
+    let lease = worktree::acquire_launch_lease(ctx, id)?;
+    let mut record = worktree::load_resume_record(ctx, id)?;
     let disabled = request.no_sandbox || config.sandbox.disable;
-    let agent_arg = request
-        .agent
-        .first()
-        .map(String::as_str)
-        .or_else(|| record.agent.as_deref().filter(|name| *name != "generic"));
-    if agent_arg.is_none() && request.passthrough.is_empty() {
-        let resume = prepare::resume_arg(&id);
-        bail!(
-            "Task '{id}' has no resumable agent. Use cage run {resume} --agent <name> or cage run {resume} -- <cmd...>"
-        );
-    }
-    let has_run = record.has_run || record.last_exit_code.is_some() || record.killed;
-    let resume_agent = has_run.then_some(record.agent.as_deref()).flatten();
+    let (agent, mode) = select_execution(&record, request, prompt.is_some())?;
     let mut policy = AdapterPolicy::new(config, request, prompt);
-    let resolved = prepare_adapter_command(&mut policy, agent_arg, resume_agent)?;
+    let resolved = prepare_adapter_command(&mut policy, Some(agent), mode)?;
 
     let verify = VerifyOptions::resolve(
         config,
         request.verify.clone().or(record.verify_cmd),
         request.verify_timeout.or(record.verify_timeout_secs),
     )?;
-    record.task.agent = Some(resolved.agent_id);
     record.verify_cmd = verify.command;
     record.verify_timeout_secs = verify.timeout_secs;
     let plan = PreparedLaunch::new(
@@ -540,22 +590,16 @@ fn dispatch_resume_with_shutdown(
         config,
         record,
         lease,
-        resolved.command,
+        resolved,
         LaunchFlags {
             disabled,
             unsafe_verify: request.unsafe_verify,
             append_log: true,
         },
     )?;
-    if let Err(error) = check_shutdown(shutdown) {
-        // Still holding the launch lease. Only this attempt's temporary files
-        // belong to us, never the resumed checkout.
-        worktree::cleanup_task_tmp_dir(ctx, &id).context("Interrupted by signal")?;
-        worktree::remove_stop_sentinel(ctx, &id).context("Interrupted by signal")?;
-        return Err(error);
-    }
+    check_shutdown(shutdown)?;
     let task = plan.launch(ctx, request.wait && !request.json)?;
-    stop_if_interrupted(ctx, &[id], shutdown)?;
+    stop_if_interrupted(ctx, &[id.to_owned()], shutdown)?;
     Ok(task)
 }
 

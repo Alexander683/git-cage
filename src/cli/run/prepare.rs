@@ -20,12 +20,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) fn resume_arg(id: &str) -> String {
-    if id.starts_with('-') {
-        format!("--resume={id}")
-    } else {
-        format!("-r {id}")
-    }
+pub(super) fn resolve_base(ctx: &RepoContext, base: Option<&str>) -> Result<String> {
+    let revision = format!("{}^{{commit}}", base.unwrap_or("HEAD"));
+    git::run_git(
+        &ctx.repo_root,
+        &["rev-parse", "--verify", "--end-of-options", &revision],
+    )
+    .with_context(|| format!("Resolving task base {revision}"))
 }
 
 pub(super) fn allocate_task_ids(
@@ -33,12 +34,14 @@ pub(super) fn allocate_task_ids(
     name: Option<&str>,
     agents: &[String],
 ) -> Result<Vec<String>> {
+    if let Some(id) = name {
+        worktree::validate_new_id(id)?;
+    }
     if agents.len() <= 1 {
         if let Some(raw) = name {
-            let id = worktree::sanitize_id(raw);
+            let id = raw.to_owned();
             if existing.contains(&id) {
-                let resume = resume_arg(&id);
-                bail!("Task '{id}' already exists. Use cage run {resume} ... to resume it.");
+                bail!("Task '{id}' already exists. Use cage run {id} -- git status to run in it.");
             }
             existing.insert(id.clone());
             return Ok(vec![id]);
@@ -50,7 +53,7 @@ pub(super) fn allocate_task_ids(
     }
     let stamp = timestamp_ms()?;
     let prefix = match name {
-        Some(raw) => worktree::sanitize_id(raw),
+        Some(raw) => raw.to_owned(),
         None => format!("run-{stamp}"),
     };
     let mut totals = BTreeMap::<&str, usize>::new();
@@ -97,12 +100,13 @@ fn timestamp_ms() -> Result<u128> {
 
 pub(super) fn rollback_created(
     ctx: &RepoContext,
-    created: &[String],
+    created: Vec<worktree::LaunchReservation>,
     error: anyhow::Error,
 ) -> anyhow::Error {
     let mut error = error;
-    for id in created.iter().rev() {
-        if let Err(cleanup) = worktree::remove_worktree(ctx, id, true) {
+    for reservation in created.into_iter().rev() {
+        let id = reservation.id.clone();
+        if let Err(cleanup) = worktree::rollback_launch(ctx, reservation) {
             error = error.context(format!("Could not roll back {id}: {cleanup:#}"));
         }
     }
@@ -114,16 +118,22 @@ pub(super) fn create_task_record(
     config: &CageConfig,
     id: &str,
     base_commit: &str,
-    agent: Option<String>,
+    launch: bool,
     verify: &VerifyOptions,
 ) -> Result<(WorktreeRecord, HydrationReport, TaskLease)> {
-    let lease = if agent.is_some() {
+    let lease = if launch {
         worktree::acquire_launch_lease(ctx, id)?
     } else {
         worktree::acquire_task_lease(ctx, id)?
     };
-    let path = worktree::create_worktree(ctx, id, Some(base_commit))?;
+    // Check again under the lease. A failed post-checkout hook may leave
+    // both a new checkout and branch, so establish ownership before adding.
+    if worktree::load_metadata(ctx, id)?.is_some() || worktree::existing_task_ids(ctx)?.contains(id)
+    {
+        bail!("Task '{id}' already exists. Use cage run {id} -- git status.");
+    }
     let result = (|| -> Result<(WorktreeRecord, HydrationReport)> {
+        let path = worktree::create_worktree(ctx, id, Some(base_commit))?;
         let _lock = worktree::lock_port_allocation(ctx)?;
         let excluded = worktree::list_metadata(ctx)?
             .into_iter()
@@ -135,12 +145,13 @@ pub(super) fn create_task_record(
             branch: worktree::branch_name(id),
             path,
             port: report.port,
-            agent,
+            agent: None,
             base_commit: Some(base_commit.to_owned()),
             hydrated_copies: report.copied.clone(),
         };
         let record = WorktreeRecord {
             task,
+            primary: worktree::PrimaryBinding::Unbound,
             hydrated_symlinks: report.symlinked.clone(),
             last_exit_code: None,
             race: false,
@@ -161,8 +172,10 @@ pub(super) fn create_task_record(
     match result {
         Ok((record, report)) => Ok((record, report, lease)),
         Err(error) => {
-            drop(lease);
-            let error = match worktree::remove_worktree(ctx, id, true) {
+            if !worktree::existing_task_ids(ctx).is_ok_and(|ids| ids.contains(id)) {
+                return Err(error);
+            }
+            let error = match worktree::rollback_worktree(ctx, id, lease) {
                 Ok(()) => error,
                 Err(cleanup) => error.context(format!("Could not roll back {id}: {cleanup:#}")),
             };
@@ -171,16 +184,17 @@ pub(super) fn create_task_record(
     }
 }
 
-pub(in crate::cli) fn spawn(
+pub(in crate::cli) fn create(
     ctx: &RepoContext,
     config: &CageConfig,
     id: &str,
     base: Option<&str>,
 ) -> Result<(WorktreeMetadata, HydrationReport, TaskLease)> {
-    let base_commit = git::run_git(&ctx.repo_root, &["rev-parse", base.unwrap_or("HEAD")])?;
-
+    worktree::validate_new_id(id)?;
+    let base_commit = resolve_base(ctx, base)?;
     let verify = VerifyOptions::default();
-    let (record, report, lease) = create_task_record(ctx, config, id, &base_commit, None, &verify)?;
+    let (record, report, lease) =
+        create_task_record(ctx, config, id, &base_commit, false, &verify)?;
     Ok((record.task, report, lease))
 }
 
@@ -277,13 +291,10 @@ mod tests {
         assert!(ids[0].starts_with("foo-local") && ids[0] != "foo-local");
         assert_eq!(ids[1], "foo-other");
         let error = allocate_task_ids(&mut existing, Some("foo"), &[]).unwrap_err();
-        assert!(error.to_string().contains("cage run -r foo"));
-        existing.insert("-hint".to_owned());
+        assert!(error.to_string().contains("cage run foo -- git status"));
         let dash_error = allocate_task_ids(&mut existing, Some("-hint"), &[]).unwrap_err();
         assert!(
-            dash_error
-                .to_string()
-                .contains("cage run --resume=-hint ..."),
+            dash_error.to_string().contains("cannot start with '-'"),
             "{dash_error}"
         );
         Ok(())

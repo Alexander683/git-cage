@@ -70,7 +70,7 @@ fn shell<'a>(unix: &'a str, windows: &'a str) -> (&'static str, Vec<&'a str>) {
 
 fn run_detached(repo: &TempRepo, id: &str, program: &str, args: &[&str]) -> Result<()> {
     let output = cage(repo)
-        .args(["run", "--name", id, "--", program])
+        .args(["run", "-c", id, "--", program])
         .args(args)
         .output()?;
     ensure!(output.status.success(), "run {id} failed: {output:?}");
@@ -150,9 +150,9 @@ fn wait_all_with_require_all_vs_default_race() -> Result<()> {
 }
 
 #[test]
-fn wait_unrun_spawn_task_fails_without_hanging() -> Result<()> {
+fn wait_unrun_created_task_fails_without_hanging() -> Result<()> {
     let repo = TempRepo::new()?;
-    let spawned = cage(&repo).args(["spawn", "idle"]).output()?;
+    let spawned = cage(&repo).args(["create", "idle"]).output()?;
     ensure!(spawned.status.success(), "{spawned:?}");
 
     let start = Instant::now();
@@ -168,6 +168,63 @@ fn wait_unrun_spawn_task_fails_without_hanging() -> Result<()> {
     assert_eq!(value["success"], false);
     assert_eq!(value["timed_out"], false);
     assert_eq!(value["tasks"][0]["failure_reason"], "Task has not run");
+    Ok(())
+}
+
+#[test]
+fn wait_accounts_for_a_launcher_handoff_but_not_an_abandoned_job() -> Result<()> {
+    let repo = TempRepo::new()?;
+    for id in ["handoff", "idle"] {
+        let output = cage(&repo).args(["create", id]).output()?;
+        ensure!(output.status.success(), "{output:?}");
+    }
+    let ctx = git_cage::git::discover(&repo.0)?;
+    let job = git_cage::git::worktree::worker_job_path(&ctx, "handoff")?;
+    fs::write(job, b"{}")?;
+    let lifecycle = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(ctx.cage_dir.join("lifecycle.lock"))?;
+    let probe = |id: &str| -> Result<Value> {
+        let output = cage(&repo)
+            .args(["wait", id, "--timeout", "0", "--json"])
+            .output()?;
+        wait_json(&output)
+    };
+    // The launcher released its lease but the worker has not yet acquired it.
+    lifecycle.lock()?;
+    let handoff = probe("handoff")?;
+    let idle = probe("idle")?;
+    let preview = git_cage::git::worktree::preview_clean(&ctx, Some("handoff"), true)?;
+    lifecycle.unlock()?;
+    assert!(preview[0].active && !preview[0].would_remove);
+    assert_eq!(handoff["timed_out"], true, "{handoff}");
+    assert_eq!(handoff["tasks"][0]["state"], "ACTIVE");
+    assert_eq!(idle["timed_out"], false);
+    assert_eq!(probe("handoff")?["timed_out"], false);
+    Ok(())
+}
+
+#[test]
+fn wait_rejects_metadata_for_another_id_instead_of_reporting_it() -> Result<()> {
+    let repo = TempRepo::new()?;
+    ensure!(cage(&repo)
+        .args(["create", "source"])
+        .output()?
+        .status
+        .success());
+    let ctx = git_cage::git::discover(&repo.0)?;
+    let meta = ctx.cage_dir.join("meta");
+    fs::copy(meta.join("source.json"), meta.join("other.json"))?;
+    for target in ["other", "--all"] {
+        let output = cage(&repo).args(["wait", target, "--json"]).output()?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("other"),
+            "{output:?}"
+        );
+    }
     Ok(())
 }
 
