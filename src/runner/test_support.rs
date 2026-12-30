@@ -101,3 +101,19 @@ pub fn dashboard_tasks(repo: &TempRepo) -> Result<TaskManager> {
     manager.tasks_mut()[0].set_log_parser(Some(Arc::new(Mutex::new(parser))));
     Ok(manager)
 }
+
+#[cfg(windows)]
+#[test]
+fn console_shutdown_handles_first_interrupt_only() -> Result<()> {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT};
+    let _repo = TempRepo::new()?;
+    let guard = std::mem::ManuallyDrop::new(SignalShutdown { console: true });
+    INTERRUPTED.store(false, Ordering::Release);
+    assert_eq!(on_console_signal(CTRL_CLOSE_EVENT), 0);
+    assert!(!guard.interrupted());
+    assert_eq!(on_console_signal(CTRL_C_EVENT), 1);
+    assert!(guard.interrupted());
+    assert_eq!(on_console_signal(CTRL_BREAK_EVENT), 0);
+    INTERRUPTED.store(false, Ordering::Release);
+    Ok(())
+}

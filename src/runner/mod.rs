@@ -21,7 +21,10 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct SignalShutdown {
+    #[cfg(unix)]
     pub(crate) flag: Arc<AtomicBool>,
+    #[cfg(windows)]
+    console: bool,
     #[cfg(unix)]
     ids: Vec<signal_hook::SigId>,
 }
@@ -49,12 +52,58 @@ impl SignalShutdown {
             }
             Ok(guard)
         }
-        #[cfg(not(unix))]
-        Ok(Self::default())
+        #[cfg(windows)]
+        {
+            use anyhow::Context;
+            use windows_sys::Win32::System::Console::{GetConsoleCP, SetConsoleCtrlHandler};
+            // A detached dashboard verifier has no console and receives only stop requests.
+            let console = unsafe { GetConsoleCP() } != 0;
+            if console {
+                INTERRUPTED.store(false, Ordering::Release);
+                // SAFETY: the handler has static lifetime and only updates an atomic.
+                if unsafe { SetConsoleCtrlHandler(Some(on_console_signal), 1) } == 0 {
+                    return Err(std::io::Error::last_os_error())
+                        .context("Registering console shutdown handler");
+                }
+            }
+            Ok(Self { console })
+        }
     }
 
     pub(crate) fn interrupted(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
+        #[cfg(unix)]
+        return self.flag.load(Ordering::Acquire);
+        #[cfg(windows)]
+        return self.console && INTERRUPTED.load(Ordering::Acquire);
+    }
+}
+
+// The CLI owns one foreground command per process. Do not retain pointers
+// into its stack in the console handler, which runs on a separate OS thread.
+#[cfg(windows)]
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+extern "system" fn on_console_signal(signal: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    i32::from(
+        matches!(signal, CTRL_C_EVENT | CTRL_BREAK_EVENT)
+            && !INTERRUPTED.swap(true, Ordering::AcqRel),
+    )
+}
+
+#[cfg(windows)]
+impl Drop for SignalShutdown {
+    fn drop(&mut self) {
+        if self.console {
+            // SAFETY: remove the same static callback registered by new().
+            unsafe {
+                windows_sys::Win32::System::Console::SetConsoleCtrlHandler(
+                    Some(on_console_signal),
+                    0,
+                );
+            }
+        }
     }
 }
 
