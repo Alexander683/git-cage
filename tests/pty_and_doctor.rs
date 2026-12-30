@@ -158,6 +158,24 @@ fn doctor_explains_missing_initial_commit_before_smoke_test() -> Result<()> {
     assert!(!repo.0.join(".cage").exists());
     assert!(run_git(&repo.0, &["rev-parse", "--verify", "HEAD^{commit}"]).is_err());
 
+    // Tracing enabled on the child process must not hide the unborn-repo hint.
+    let traced_out = Command::new(env!("CARGO_BIN_EXE_cage"))
+        .current_dir(&repo.0)
+        .env("GIT_TRACE", "1")
+        .arg("doctor")
+        .output()?;
+    assert!(
+        traced_out.status.success(),
+        "cage doctor with GIT_TRACE=1 failed: {}",
+        String::from_utf8_lossy(&traced_out.stderr)
+    );
+    let traced = String::from_utf8_lossy(&traced_out.stdout);
+    assert!(traced.contains(first_commit_hint), "{traced}");
+    assert!(
+        traced.find(first_commit_hint) < traced.find(smoke),
+        "expected first-commit guidance before smoke test with GIT_TRACE=1:\n{traced}"
+    );
+
     run_git(
         &repo.0,
         &[

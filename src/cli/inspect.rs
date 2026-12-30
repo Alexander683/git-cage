@@ -407,12 +407,17 @@ enum HeadStatus {
 
 fn head_status(repo_root: &Path) -> HeadStatus {
     let probe = |args: &[&str]| {
-        std::process::Command::new("git")
-            .env("LC_ALL", "C")
-            .current_dir(repo_root)
-            .args(args)
-            .output()
-            .ok()
+        let mut cmd = std::process::Command::new("git");
+        cmd.env("LC_ALL", "C").current_dir(repo_root).args(args);
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_str()
+                .is_some_and(|k| k.len() >= 9 && k[..9].eq_ignore_ascii_case("GIT_TRACE"))
+            {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.output().ok()
     };
     if probe(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
         .is_some_and(|out| out.status.success())
