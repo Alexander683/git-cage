@@ -27,3 +27,4 @@ flowchart LR
 - `TaskSync`, `LogTailer` and `ConflictRadar` run in the background. The log thread parses ANSI output at the pane’s dimensions and sends lightweight events to the UI.
 - The radar tracks committed and uncommitted changes since each task’s `base_commit`, excluding recorded hydration copies and symlinks. An alert means multiple tasks touched the same path.
 - `.cage/locks/<id>.lock` protects a task and `.cage/accept.lock` serializes merges. The worker receives stop requests through `.cage/locks/<id>.stop`.
+- During `run -c`, the launcher locks `.cage/locks/<id>.launch` until all workers start or rollback finishes. This prevents another command from reusing a fast finisher while a sibling can still fail to start. An unlocked file does not block reuse.

@@ -232,8 +232,8 @@ pub(super) fn compare(id_a: &str, id_b: &str, json: bool, stat: bool) -> Result<
         worktree::load_metadata(&ctx, id_b)?.with_context(|| format!("Unknown task '{id_b}'"))?;
     rec_a.refresh_verification();
     rec_b.refresh_verification();
-    let active_a = worktree::is_task_active(&ctx, id_a)?;
-    let active_b = worktree::is_task_active(&ctx, id_b)?;
+    let active_a = worktree::is_task_pending(&ctx, id_a)?;
+    let active_b = worktree::is_task_pending(&ctx, id_b)?;
 
     let (side_a, side_b, report) = git::compare::compare_worktrees(&rec_a, &rec_b, stat)?;
     let now_ms = worktree::now_unix_ms();

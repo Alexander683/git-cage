@@ -64,10 +64,81 @@ fn try_acquire_task_lease(ctx: &RepoContext, id: &str) -> Result<Option<TaskLeas
     }
 }
 
+// A fast worker may release its task lease while the launcher is still
+// starting siblings. Keep those IDs reserved until the batch commits or rolls back.
+pub(crate) struct LaunchReservation {
+    pub(crate) id: String,
+    _lock: TaskLease,
+}
+
+impl LaunchReservation {
+    pub(super) fn reclaim(self, ctx: &RepoContext) -> Result<(String, TaskLease)> {
+        // The worker has exited. Reacquire the task lease before releasing
+        // the reservation so no other operation can reuse this ID in between.
+        let lease = acquire_worker_lease(ctx, &self.id)?;
+        Ok((self.id, lease))
+    }
+}
+
+fn reservation_path(ctx: &RepoContext, id: &str) -> Result<PathBuf> {
+    validate_id(id)?;
+    let path = locks_dir(ctx)?.join(format!("{id}.launch"));
+    ensure!(
+        !path.is_symlink(),
+        "Refusing launch lock symlink {}",
+        path.display()
+    );
+    Ok(path)
+}
+
+pub(crate) fn reserve_launch(
+    ctx: &RepoContext,
+    id: &str,
+    _lease: &TaskLease,
+) -> Result<LaunchReservation> {
+    let path = reservation_path(ctx, id)?;
+    let file = retry_windows_io(|| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+    })
+    .with_context(|| format!("Opening launch lock {}", path.display()))?;
+    ensure!(try_lock_task(&file, id)?, "Task '{id}' is being launched");
+    Ok(LaunchReservation {
+        id: id.to_owned(),
+        _lock: TaskLease { _file: file },
+    })
+}
+
+pub(super) fn launch_reserved(ctx: &RepoContext, id: &str) -> Result<bool> {
+    let path = reservation_path(ctx, id)?;
+    let file = match retry_windows_io(|| File::open(&path)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        result => result.with_context(|| format!("Opening launch lock {}", path.display()))?,
+    };
+    match file.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e).context("Checking launch reservation"),
+    }
+}
+
+fn acquire_external_lease(ctx: &RepoContext, id: &str) -> Result<TaskLease> {
+    let lease = try_acquire_task_lease(ctx, id)?.ok_or_else(|| active_task_error(id))?;
+    ensure!(
+        !launch_reserved(ctx, id)?,
+        "Task '{id}' is still in a launch batch. Wait for startup to finish."
+    );
+    Ok(lease)
+}
+
 pub(crate) fn acquire_launch_lease(ctx: &RepoContext, id: &str) -> Result<TaskLease> {
     validate_id(id)?;
     let _transition = lock_lifecycle(ctx)?;
-    let lease = try_acquire_task_lease(ctx, id)?.ok_or_else(|| active_task_error(id))?;
+    let lease = acquire_external_lease(ctx, id)?;
     // Clear only a previous run's sentinel, before stop can observe this lease.
     remove_stop_sentinel(ctx, id)?;
     Ok(lease)
@@ -76,7 +147,7 @@ pub(crate) fn acquire_launch_lease(ctx: &RepoContext, id: &str) -> Result<TaskLe
 pub fn acquire_task_lease(ctx: &RepoContext, id: &str) -> Result<TaskLease> {
     validate_id(id)?;
     let _transition = lock_lifecycle(ctx)?;
-    try_acquire_task_lease(ctx, id)?.ok_or_else(|| active_task_error(id))
+    acquire_external_lease(ctx, id)
 }
 
 // The launcher holds the lifecycle lock until the worker acknowledges its lease.
@@ -116,6 +187,33 @@ pub fn is_task_active(ctx: &RepoContext, id: &str) -> Result<bool> {
     file.unlock()
         .with_context(|| format!("Unlocking task '{id}'"))?;
     Ok(false)
+}
+
+/// Pollers must also count the gap between the launcher and worker leases.
+/// The job remains on disk until the worker acquires its lease. A stale job
+/// alone must not make a crashed launcher look active indefinitely.
+pub(crate) fn is_task_pending(ctx: &RepoContext, id: &str) -> Result<bool> {
+    if is_task_active(ctx, id)? {
+        return Ok(true);
+    }
+    if worker_job_path(ctx, id)?
+        .try_exists()
+        .context("Checking pending worker job")?
+    {
+        let path = ctx.cage_dir.join("lifecycle.lock");
+        ensure!(!path.is_symlink(), "Refusing symlink {}", path.display());
+        let file = match retry_windows_io(|| File::open(&path)) {
+            Err(err) if err.kind() == ErrorKind::NotFound => return is_task_active(ctx, id),
+            result => result.context("Opening lifecycle lock for task polling")?,
+        };
+        match file.try_lock_shared() {
+            Ok(()) => return is_task_active(ctx, id),
+            Err(TryLockError::WouldBlock) => return Ok(true),
+            Err(TryLockError::Error(err)) => return Err(err).context("Checking worker handoff"),
+        }
+    }
+    // The worker may have taken the lease and removed its job since the first probe.
+    is_task_active(ctx, id)
 }
 
 pub fn stop_path(ctx: &RepoContext, id: &str) -> Result<PathBuf> {
@@ -218,7 +316,7 @@ fn lock_file(ctx: &RepoContext, name: &str) -> Result<File> {
 
 pub(super) fn cleanup_control_files(ctx: &RepoContext, id: &str) -> Result<()> {
     let dir = locks_dir(ctx)?;
-    for suffix in [".stop", ".job.json", ".lock"] {
+    for suffix in [".stop", ".job.json", ".launch", ".lock"] {
         let path = dir.join(format!("{id}{suffix}"));
         match retry_windows_io(|| fs::remove_file(&path)) {
             Err(err) if err.kind() == ErrorKind::NotFound => (),

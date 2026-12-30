@@ -184,7 +184,7 @@ pub(super) fn show(id: &str, json: bool) -> Result<()> {
     let mut record =
         worktree::load_metadata(&ctx, id)?.with_context(|| format!("Unknown task '{id}'"))?;
     record.refresh_verification();
-    let active = worktree::is_task_active(&ctx, id)?;
+    let active = worktree::is_task_pending(&ctx, id)?;
     let worktree_exists = record.path.try_exists().context("Checking task worktree")?;
     let current_head = if worktree_exists {
         git::run_git(&record.path, &["rev-parse", "HEAD"]).ok()

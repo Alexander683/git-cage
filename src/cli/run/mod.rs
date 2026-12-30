@@ -66,9 +66,9 @@ struct LaunchFlags {
     append_log: bool,
 }
 
-struct PreparedLaunch {
+struct PreparedLaunch<'a> {
     job: WorkerJob,
-    lease: TaskLease,
+    startup: worker::Startup<'a>,
     branch: String,
     port: u16,
 }
@@ -368,7 +368,15 @@ fn dispatch(
             check_shutdown(shutdown)?;
             let (record, _, lease) =
                 create_task_record(ctx, config, &id, &base_commit, true, &verify)?;
-            created.push(id);
+            let reservation = match worktree::reserve_launch(ctx, &id, &lease) {
+                Ok(reservation) => reservation,
+                Err(error) => {
+                    worktree::rollback_worktree(ctx, &id, lease)
+                        .with_context(|| format!("Could not roll back {id} after {error:#}"))?;
+                    return Err(error);
+                }
+            };
+            created.push(reservation);
             check_shutdown(shutdown)?;
             PreparedLaunch::new(
                 ctx,
@@ -394,7 +402,7 @@ fn dispatch(
             }
             Err(error) => {
                 drop(prepared);
-                return Err(rollback_created(ctx, &created, error));
+                return Err(rollback_created(ctx, created, error));
             }
         }
     }
@@ -410,26 +418,24 @@ fn dispatch(
     if let Err(error) = result {
         // The iterator has released every unlaunched lease. Keep interrupted
         // attempts inspectable, just as if the signal arrived in wait_for_tasks.
-        let (started, pending) = created.split_at(launched.len());
+        let started: Vec<_> = launched.iter().map(|task| task.id.clone()).collect();
         let interrupted = check_shutdown(shutdown).err();
-        let stopped = stop_and_wait(ctx, started, Duration::from_secs(5));
-        let rollback = if interrupted.is_some() || stopped.is_err() {
-            pending
-        } else {
-            &created
-        };
+        let stopped = stop_and_wait(ctx, &started, Duration::from_secs(5));
+        if interrupted.is_some() || stopped.is_err() {
+            created.drain(..launched.len());
+        }
         let mut error = interrupted.unwrap_or(error);
         if let Err(stop) = stopped {
             error = error.context(format!("Could not stop launched tasks: {stop:#}"));
         }
-        return Err(rollback_created(ctx, rollback, error));
+        return Err(rollback_created(ctx, created, error));
     }
     Ok(launched)
 }
 
-impl PreparedLaunch {
+impl<'a> PreparedLaunch<'a> {
     fn new(
-        ctx: &RepoContext,
+        ctx: &'a RepoContext,
         config: &CageConfig,
         record: WorktreeRecord,
         lease: TaskLease,
@@ -442,6 +448,7 @@ impl PreparedLaunch {
             session,
         } = agent;
         adapter::resolve::resolve_executable(&mut command, &record.path)?;
+        let startup = worker::Startup::new(ctx, &record.id, lease);
         let policy = sandbox_policy(ctx, &record, config, &command, flags.disabled)?;
         let verify_sandbox = !flags.disabled
             && !flags.unsafe_verify
@@ -466,7 +473,7 @@ impl PreparedLaunch {
         };
         Ok(Self {
             job,
-            lease,
+            startup,
             branch: task.branch,
             port: task.port,
         })
@@ -490,11 +497,9 @@ impl PreparedLaunch {
         job.extra_env
             .push(("CAGE_PORT".into(), self.port.to_string()));
         job.extra_env.push(("CAGE_TASK_ID".into(), job.id.clone()));
-        let job_path = worker::write_job(ctx, job)?;
-        if let Err(error) = worker::launch_worker(ctx, &job_path, self.lease) {
-            let _ = fs::remove_file(&job_path);
-            return Err(error.context(format!("Starting worker for task '{}'", job.id)));
-        }
+        self.startup
+            .launch(job)
+            .with_context(|| format!("Starting worker for task '{}'", job.id))?;
         Ok(LaunchedTask {
             id: self.job.id,
             agent: self.job.agent_label,
@@ -595,13 +600,7 @@ fn dispatch_resume_with_shutdown(
             append_log: true,
         },
     )?;
-    if let Err(error) = check_shutdown(shutdown) {
-        // Still holding the launch lease. Only this attempt's temporary files
-        // belong to us, never the resumed checkout.
-        worktree::cleanup_task_tmp_dir(ctx, id).context("Interrupted by signal")?;
-        worktree::remove_stop_sentinel(ctx, id).context("Interrupted by signal")?;
-        return Err(error);
-    }
+    check_shutdown(shutdown)?;
     let task = plan.launch(ctx, request.wait && !request.json)?;
     stop_if_interrupted(ctx, &[id.to_owned()], shutdown)?;
     Ok(task)

@@ -109,12 +109,13 @@ fn timestamp_ms() -> Result<u128> {
 
 pub(super) fn rollback_created(
     ctx: &RepoContext,
-    created: &[String],
+    created: Vec<worktree::LaunchReservation>,
     error: anyhow::Error,
 ) -> anyhow::Error {
     let mut error = error;
-    for id in created.iter().rev() {
-        if let Err(cleanup) = worktree::remove_worktree(ctx, id, true) {
+    for reservation in created.into_iter().rev() {
+        let id = reservation.id.clone();
+        if let Err(cleanup) = worktree::rollback_launch(ctx, reservation) {
             error = error.context(format!("Could not roll back {id}: {cleanup:#}"));
         }
     }
@@ -134,15 +135,17 @@ pub(super) fn create_task_record(
     } else {
         worktree::acquire_task_lease(ctx, id)?
     };
-    // Check again under the lease, including orphan metadata.
-    if worktree::load_metadata(ctx, id)?.is_some() {
+    // Check again under the lease. A failed post-checkout hook may leave
+    // both a new checkout and branch, so establish ownership before adding.
+    if worktree::load_metadata(ctx, id)?.is_some() || worktree::existing_task_ids(ctx)?.contains(id)
+    {
         bail!(
             "Task '{id}' already exists. Use cage run {} -- git status.",
             worktree::id_arg(id)
         );
     }
-    let path = worktree::create_worktree(ctx, id, Some(base_commit))?;
     let result = (|| -> Result<(WorktreeRecord, HydrationReport)> {
+        let path = worktree::create_worktree(ctx, id, Some(base_commit))?;
         let _lock = worktree::lock_port_allocation(ctx)?;
         let excluded = worktree::list_metadata(ctx)?
             .into_iter()
@@ -181,8 +184,10 @@ pub(super) fn create_task_record(
     match result {
         Ok((record, report)) => Ok((record, report, lease)),
         Err(error) => {
-            drop(lease);
-            let error = match worktree::remove_worktree(ctx, id, true) {
+            if !worktree::existing_task_ids(ctx).is_ok_and(|ids| ids.contains(id)) {
+                return Err(error);
+            }
+            let error = match worktree::rollback_worktree(ctx, id, lease) {
                 Ok(()) => error,
                 Err(cleanup) => error.context(format!("Could not roll back {id}: {cleanup:#}")),
             };

@@ -11,7 +11,8 @@ pub use accept::{accept_worktree, AcceptReport};
 use locks::cleanup_control_files;
 pub(crate) use locks::{
     acquire_launch_lease, acquire_worker_lease, cleanup_task_tmp_dir, ensure_private_dir,
-    ensure_task_tmp_dir, lock_lifecycle, lock_port_allocation, locks_dir, sweep_orphan_tmp_files,
+    ensure_task_tmp_dir, is_task_pending, lock_lifecycle, lock_port_allocation, locks_dir,
+    reserve_launch, sweep_orphan_tmp_files, LaunchReservation,
 };
 pub use locks::{
     acquire_task_lease, create_stop_sentinel, ensure_task_idle, is_task_active, lock_accept,
@@ -534,7 +535,25 @@ fn clean_scope(ctx: &RepoContext, selected: Option<&[String]>, force: bool) -> R
         .iter()
         .map(|id| acquire_task_lease(ctx, id))
         .collect::<Result<Vec<_>>>()?;
-    let scope = cleanup_scope(ctx, Some(&ids))?;
+    clean_leased(ctx, &ids, leases, force)
+}
+
+pub(crate) fn rollback_worktree(ctx: &RepoContext, id: &str, lease: TaskLease) -> Result<()> {
+    clean_leased(ctx, &[id.to_owned()], vec![lease], true).map(|_| ())
+}
+
+pub(crate) fn rollback_launch(ctx: &RepoContext, reservation: LaunchReservation) -> Result<()> {
+    let (id, lease) = reservation.reclaim(ctx)?;
+    rollback_worktree(ctx, &id, lease)
+}
+
+fn clean_leased(
+    ctx: &RepoContext,
+    ids: &[String],
+    leases: Vec<TaskLease>,
+    force: bool,
+) -> Result<Vec<String>> {
+    let scope = cleanup_scope(ctx, Some(ids))?;
     let mut blockers = Vec::new();
     for (id, target) in &scope {
         let item = inspect_clean_target(ctx, id, target, force, false)?;
@@ -630,6 +649,9 @@ fn inspect_clean_target(
     check_directory(&worktree_dir)?;
     let branch = target.branch.clone();
     let mut blockers = target.blockers.clone();
+    if preview && locks::launch_reserved(ctx, id)? {
+        blockers.push("task is still in a launch batch".to_owned());
+    }
     let worktree_path = worktree_dir
         .try_exists()
         .context("Checking worktree directory")?
@@ -644,7 +666,7 @@ fn inspect_clean_target(
         blockers.push("unexpected task metadata or temporary path type".to_owned());
     }
     // Actual cleanup already has the exclusive task lease and must not probe itself.
-    let active = preview && is_task_active(ctx, id)?;
+    let active = preview && is_task_pending(ctx, id)?;
     let inspect_changes = preview || !force;
     let dirty = match &worktree_path {
         Some(path) if inspect_changes && !substituted => !status_porcelain(path)?.is_empty(),

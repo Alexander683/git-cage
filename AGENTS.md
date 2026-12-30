@@ -50,6 +50,7 @@
   - **macOS（`macos.rs`）：** 在 `.cage/tmp/` 下生成临时 `.sb` Seatbelt 策略文件（`0600`）并用 `/usr/bin/sandbox-exec` 包装，通过精确路径配对绑定到对应守卫；不再放行 `/private/tmp`，`Drop` 时删除 `.sb` 并终止进程组。
   - **Windows（`windows.rs`）：** 标注 `ProcessTreeOnly`；通过 `windows-sys` 创建匿名 Job Object 并设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，绑定子进程 PID，`Drop` 时关闭句柄强杀整棵进程树，避免文件锁导致 `git worktree remove` 失败。`adapter/resolve.rs` 优先解包 npm/pnpm/yarn `.cmd` shim 直接启动真实可执行文件，对通用 `.cmd`/`.bat` 严格防御 BatBadBut 注入。
 - **后台 Worker 与并发安全：**
+  - `run -c` 的启动器在整批启动或回滚结束前持有各任务的 `.cage/locks/<id>.launch` 文件锁。Worker 获得任务租约后才移除 job 文件并发出 `LEASED`。等待和展示状态时通过 `is_task_pending` 识别交接窗口，不能仅凭锁文件存在判定任务活动。
   - `__worker` 脱离父终端运行（Unix 独立进程组并屏蔽终端信号、stdio 隔离；Windows `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 兼容 ConPTY），全程持有 `TaskLease`（`.cage/locks/<id>.lock`）与 `SandboxGuard`，通过跨平台哨兵文件 `.cage/locks/<id>.stop` 响应 `cage stop` / TUI `x` 停止请求。握手后发生的任何错误或 panic（`catch_unwind`）必须原子写入 `WorktreeRecord.last_error`（同时持久化 `started_at_ms` / `finished_at_ms`）；退出时清理 `.cage/tmp/<id>` 并清扫无主孤儿临时文件。
   - `--verify` 在 `verify.sandbox = true`（默认）且宿主处于 `OS Filesystem` 层级时同样施加 OS 写围栏（仅放行 worktree、私有 `.cage/tmp/<id>`、`verify.extra_rw_paths` 与标准工具链缓存目录），可用 `--unsafe-verify` 显式关闭。
   - 新建任务分支为 `cage/<id>/work`，同时向后兼容识别、续跑、合并与清理历史 `cage/<id>` 分支。

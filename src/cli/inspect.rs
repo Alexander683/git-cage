@@ -47,7 +47,7 @@ fn task_row<'a>(
     record: &'a worktree::WorktreeRecord,
     fast: bool,
 ) -> Result<TaskRow<'a>> {
-    let active = worktree::is_task_active(ctx, &record.id)?;
+    let active = worktree::is_task_pending(ctx, &record.id)?;
     let state = crate::cli::output::format_task_state(record, active);
     let (current, changes) = if fast {
         (None, None)
@@ -257,7 +257,7 @@ pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> 
             write_and_flush(&mut stdout, output, "Writing task log")?;
         }
         LogTracker::from_content(&bytes)
-    } else if !worktree::is_task_active(&ctx, id)? {
+    } else if !worktree::is_task_pending(&ctx, id)? {
         println!("No logs recorded for task '{id}'.");
         return Ok(());
     } else {
@@ -271,7 +271,7 @@ pub(super) fn logs(id: &str, tail: Option<usize>, follow: bool, plain: bool) -> 
             }
             return Ok(());
         }
-        let active = worktree::is_task_active(&ctx, id)?;
+        let active = worktree::is_task_pending(&ctx, id)?;
         match tracker.poll(&log_path)? {
             LogUpdate::Appended(bytes) => {
                 let output = if plain { filter.feed(&bytes) } else { bytes };

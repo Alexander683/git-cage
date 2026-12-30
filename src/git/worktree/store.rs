@@ -261,9 +261,15 @@ fn read_metadata(path: &Path) -> Result<Option<WorktreeRecord>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         result => result.with_context(|| format!("Reading {}", path.display()))?,
     };
-    serde_json::from_slice(&data)
-        .map(Some)
-        .with_context(|| format!("Parsing {}", path.display()))
+    let record: WorktreeRecord =
+        serde_json::from_slice(&data).with_context(|| format!("Parsing {}", path.display()))?;
+    ensure!(
+        path.file_stem() == Some(std::ffi::OsStr::new(&record.id)),
+        "Mismatched metadata for task file {}",
+        path.display()
+    );
+    validate_id(&record.id)?;
+    Ok(Some(record))
 }
 
 pub fn load_metadata(ctx: &RepoContext, id: &str) -> Result<Option<WorktreeRecord>> {
@@ -276,7 +282,6 @@ fn update_record(
     update: impl FnOnce(&mut WorktreeRecord),
 ) -> Result<()> {
     if let Some(mut record) = load_metadata(ctx, id)? {
-        ensure!(record.id == id, "Mismatched metadata for task '{id}'");
         update(&mut record);
         save_metadata(ctx, &record)?;
     }

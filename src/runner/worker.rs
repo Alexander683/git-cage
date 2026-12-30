@@ -52,7 +52,7 @@ pub(crate) struct WorkerJob {
     pub append_log: bool,
 }
 
-pub(crate) fn write_job(ctx: &git::RepoContext, job: &WorkerJob) -> Result<PathBuf> {
+fn write_job(ctx: &git::RepoContext, job: &WorkerJob) -> Result<PathBuf> {
     let path = worktree::worker_job_path(ctx, &job.id)?;
     fs::create_dir_all(path.parent().context("Missing locks directory")?)
         .context("Creating locks directory")?;
@@ -85,11 +85,48 @@ pub(crate) fn write_job(ctx: &git::RepoContext, job: &WorkerJob) -> Result<PathB
     Ok(path)
 }
 
-pub(crate) fn launch_worker(
-    ctx: &git::RepoContext,
-    job_path: &Path,
-    lease: worktree::TaskLease,
-) -> Result<()> {
+/// Own startup files until the worker takes over. A delayed ERR from a worker
+/// that already released its lease must never remove the next attempt's job.
+pub(crate) struct Startup<'a> {
+    ctx: &'a git::RepoContext,
+    id: String,
+    lease: Option<worktree::TaskLease>,
+    transition: Option<fs::File>,
+    job_path: Option<PathBuf>,
+}
+
+impl<'a> Startup<'a> {
+    pub(crate) fn new(ctx: &'a git::RepoContext, id: &str, lease: worktree::TaskLease) -> Self {
+        Self {
+            ctx,
+            id: id.to_owned(),
+            lease: Some(lease),
+            transition: None,
+            job_path: None,
+        }
+    }
+
+    pub(crate) fn launch(mut self, job: &WorkerJob) -> Result<()> {
+        let job_path = write_job(self.ctx, job)?;
+        self.job_path = Some(job_path.clone());
+        launch_worker(&mut self, &job_path)
+    }
+}
+
+impl Drop for Startup<'_> {
+    fn drop(&mut self) {
+        if self.lease.is_some() || self.transition.is_some() {
+            if let Some(path) = self.job_path.take() {
+                let _ = fs::remove_file(path);
+            }
+            let _ = worktree::cleanup_task_tmp_dir(self.ctx, &self.id);
+            let _ = worktree::remove_stop_sentinel(self.ctx, &self.id);
+        }
+    }
+}
+
+fn launch_worker(startup: &mut Startup<'_>, job_path: &Path) -> Result<()> {
+    let ctx = startup.ctx;
     let exe = std::env::current_exe().context("Locating cage binary")?;
     let mut command = Command::new(exe);
     command
@@ -111,8 +148,8 @@ pub(crate) fn launch_worker(
         use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
         command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
-    let transition = worktree::lock_lifecycle(ctx)?;
-    drop(lease);
+    startup.transition = Some(worktree::lock_lifecycle(ctx)?);
+    startup.lease.take();
     let mut child = {
         #[cfg(windows)]
         let _stdio_guard = windows_stdio::suppress_stdio_inheritance();
@@ -130,8 +167,8 @@ pub(crate) fn launch_worker(
     let mut line = String::new();
     let read = (|| -> Result<()> {
         stdout.read_line(&mut line)?;
-        drop(transition);
         if line.trim_end() == "LEASED" {
+            startup.transition.take();
             line.clear();
             stdout.read_line(&mut line)?;
         }
@@ -319,11 +356,11 @@ fn run_worker_inner(
     let job_path = PathBuf::from(path);
     let data = fs::read(&job_path)
         .with_context(|| format!("Reading worker job {}", job_path.display()))?;
-    fs::remove_file(&job_path)
-        .with_context(|| format!("Removing worker job {}", job_path.display()))?;
     let job: WorkerJob = serde_json::from_slice(&data).context("Parsing worker job")?;
     let ctx = git::discover(&job.policy.repo_root).context("Discovering repository for worker")?;
     let lease = worktree::acquire_worker_lease(&ctx, &job.id)?;
+    fs::remove_file(&job_path)
+        .with_context(|| format!("Removing worker job {}", job_path.display()))?;
     write_handshake("LEASED\n");
     let id = job.id.clone();
     let cancelled =

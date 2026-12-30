@@ -27,3 +27,4 @@ flowchart LR
 - `TaskSync`、`LogTailer` 和 `ConflictRadar` 分别在后台同步任务、解析日志和检查重叠路径。终端解析器按窗格尺寸更新，只向界面发送轻量事件。
 - 冲突检测以每个任务的 `base_commit` 为起点，涵盖已提交和未提交的改动，排除环境准备时记录的复制文件和符号链接。多个任务修改同一路径时，界面显示提醒。
 - `.cage/locks/<id>.lock` 保护单个任务，`.cage/accept.lock` 串行化合并。停止请求通过 `.cage/locks/<id>.stop` 传达给后台进程。
+- `run -c` 会锁定 `.cage/locks/<id>.launch`，直到全部 Worker 启动成功或回滚结束。即使一个任务提前退出，其他命令也无法在同批任务仍可能回滚时复用它。文件解锁后不影响复用。

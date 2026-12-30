@@ -132,7 +132,7 @@ pub(super) fn wait(
             if worktree::load_metadata(&ctx, id)?.is_none() {
                 bail!("Task '{id}' was removed while waiting");
             }
-            if worktree::is_task_active(&ctx, id)? {
+            if worktree::is_task_pending(&ctx, id)? {
                 any_active = true;
             }
         }
@@ -156,7 +156,7 @@ pub(super) fn wait(
         let mut record = worktree::load_metadata(&ctx, id)?
             .with_context(|| format!("Task '{id}' was removed while waiting"))?;
         record.refresh_verification();
-        let active = worktree::is_task_active(&ctx, id)?;
+        let active = worktree::is_task_pending(&ctx, id)?;
         let changes = if active || timed_out {
             None
         } else {

@@ -130,7 +130,7 @@ fn stop_batch<'a>(
     let start = Instant::now();
     while !pending.is_empty() {
         pending.retain(|&id| {
-            match worktree::is_task_active(ctx, id) {
+            match worktree::is_task_pending(ctx, id) {
                 Ok(false) => report.stopped.push(id),
                 Ok(true) if start.elapsed() < timeout => return true,
                 Ok(true) => report
