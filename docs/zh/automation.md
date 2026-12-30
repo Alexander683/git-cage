@@ -43,12 +43,17 @@ cage wait --all --timeout 600 --json
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
-def run_wait_json(repo: Path, args: list[str]) -> tuple[int, dict | None, str]:
+def run_wait_json(repo, args):
     proc = subprocess.run(
-        ["cage", *args], cwd=repo, capture_output=True, text=True
+        ["cage", *args],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
     )
     summary = None
     raw = proc.stdout.strip()
@@ -63,63 +68,49 @@ def run_wait_json(repo: Path, args: list[str]) -> tuple[int, dict | None, str]:
     return proc.returncode, summary, proc.stderr.strip() or raw
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    repo = Path(tmp)
-    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Example"], cwd=repo, check=True)
-    subprocess.run(
-        ["git", "config", "user.email", "example@local"], cwd=repo, check=True
-    )
+def init_repo(repo):
+    for cmd in (
+        ["git", "init"],
+        ["git", "config", "user.name", "Example"],
+        ["git", "config", "user.email", "example@local"],
+    ):
+        subprocess.run(cmd, cwd=repo, check=True, capture_output=True)
     (repo / "README.md").write_text("hello\n", encoding="utf-8")
     subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
-    subprocess.run(
-        ["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True
-    )
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
 
-    cases = [
-        (
-            "py-ok",
-            ["run", "-c", "py-ok", "--wait", "--json", "--", "git", "status", "--short"],
-        ),
-        (
-            "py-fail",
-            [
-                "run", "-c", "py-fail", "--wait", "--json", "--",
-                "git", "rev-parse", "--verify", "refs/heads/missing",
-            ],
-        ),
-        (
-            "py-launch-err",
-            [
-                "run", "-c", "py-launch-err", "--base", "refs/heads/missing",
-                "--wait", "--json", "--", "git", "status", "--short",
-            ],
-        ),
-    ]
-    created: list[str] = []
+
+# (task_id, expected_outcome, extra_cage_args, command)
+cases = [
+    ("py-ok", "ok", [], ["git", "status", "--short"]),
+    ("py-fail", "task_failed", [], ["git", "rev-parse", "--verify", "refs/heads/missing"]),
+    ("py-launch-err", "launch_error", ["--base", "refs/heads/missing"], ["git", "status", "--short"]),
+]
+
+unexpected = False
+with tempfile.TemporaryDirectory() as tmp:
+    repo = Path(tmp)
+    init_repo(repo)
+    created = []
     try:
-        for task_id, args in cases:
+        for task_id, expected, extra, cmd in cases:
+            args = ["run", "-c", task_id, *extra, "--wait", "--json", "--", *cmd]
             code, summary, err = run_wait_json(repo, args)
             if summary is not None:
                 created.extend(task["id"] for task in summary["tasks"])
                 if code == 0 and summary["success"]:
+                    outcome = "ok"
                     print(f"{task_id}: ok (exit={code}, summary=yes)")
                 else:
-                    reason = (
-                        summary["tasks"][0]["failure_reason"]
-                        if summary["tasks"]
-                        else "no tasks"
-                    )
-                    print(
-                        f"{task_id}: task failed "
-                        f"(exit={code}, summary=yes, reason={reason})"
-                    )
+                    outcome = "task_failed"
+                    reason = summary["tasks"][0]["failure_reason"] if summary["tasks"] else "no tasks"
+                    print(f"{task_id}: task failed (exit={code}, summary=yes, reason={reason})")
             else:
+                outcome = "launch_error"
                 detail = err.splitlines()[0] if err else "<empty>"
-                print(
-                    f"{task_id}: launch error "
-                    f"(exit={code}, summary=no, stderr={detail})"
-                )
+                print(f"{task_id}: launch error (exit={code}, summary=no, stderr={detail})")
+            if outcome != expected:
+                unexpected = True
     finally:
         if created:
             subprocess.run(
@@ -128,6 +119,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 check=True,
                 capture_output=True,
             )
+
+if unexpected:
+    sys.exit(1)
 ```
 
-不带 `--wait` 的后台调用 `cage run -c <id> --json -- git ...` 返回的是已启动任务的 JSON 数组，而不是 `WaitSummaryJson` 对象，因为单次 `run` 可以同时启动多个任务（例如多助手或 `-n`），并在任务结束前立即返回各任务的启动元数据。清理时请将脚本实际创建的任务 ID 传给 `cage clean --force <id...>`，避免误删仓库中的其他任务。
+不带 `--wait` 的后台调用 `cage run -c <id> --json -- git ...` 返回的是已启动任务的 JSON 数组，而不是 `WaitSummaryJson` 对象，因为单次 `run` 可以同时启动多个任务（例如多助手 `-a codex,claude`），并在任务结束前立即返回各任务的启动元数据。清理时请将脚本实际创建的任务 ID 传给 `cage clean --force <id...>`，避免误删仓库中的其他任务。
