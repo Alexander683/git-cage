@@ -1,6 +1,7 @@
 mod guard;
 pub mod plain;
 pub mod pty_worker;
+mod session;
 pub mod tailer;
 #[doc(hidden)]
 pub mod worker;
@@ -21,7 +22,10 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct SignalShutdown {
+    #[cfg(unix)]
     pub(crate) flag: Arc<AtomicBool>,
+    #[cfg(windows)]
+    console: bool,
     #[cfg(unix)]
     ids: Vec<signal_hook::SigId>,
 }
@@ -49,12 +53,58 @@ impl SignalShutdown {
             }
             Ok(guard)
         }
-        #[cfg(not(unix))]
-        Ok(Self::default())
+        #[cfg(windows)]
+        {
+            use anyhow::Context;
+            use windows_sys::Win32::System::Console::{GetConsoleCP, SetConsoleCtrlHandler};
+            // A detached dashboard verifier has no console and receives only stop requests.
+            let console = unsafe { GetConsoleCP() } != 0;
+            if console {
+                INTERRUPTED.store(false, Ordering::Release);
+                // SAFETY: the handler has static lifetime and only updates an atomic.
+                if unsafe { SetConsoleCtrlHandler(Some(on_console_signal), 1) } == 0 {
+                    return Err(std::io::Error::last_os_error())
+                        .context("Registering console shutdown handler");
+                }
+            }
+            Ok(Self { console })
+        }
     }
 
     pub(crate) fn interrupted(&self) -> bool {
-        self.flag.load(Ordering::Acquire)
+        #[cfg(unix)]
+        return self.flag.load(Ordering::Acquire);
+        #[cfg(windows)]
+        return self.console && INTERRUPTED.load(Ordering::Acquire);
+    }
+}
+
+// The CLI owns one foreground command per process. Do not retain pointers
+// into its stack in the console handler, which runs on a separate OS thread.
+#[cfg(windows)]
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+extern "system" fn on_console_signal(signal: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    i32::from(
+        matches!(signal, CTRL_C_EVENT | CTRL_BREAK_EVENT)
+            && !INTERRUPTED.swap(true, Ordering::AcqRel),
+    )
+}
+
+#[cfg(windows)]
+impl Drop for SignalShutdown {
+    fn drop(&mut self) {
+        if self.console {
+            // SAFETY: remove the same static callback registered by new().
+            unsafe {
+                windows_sys::Win32::System::Console::SetConsoleCtrlHandler(
+                    Some(on_console_signal),
+                    0,
+                );
+            }
+        }
     }
 }
 
@@ -86,6 +136,7 @@ pub struct ManagedTask {
     excluded_paths: Vec<PathBuf>,
     pub id: TaskId,
     pub agent: Option<String>,
+    pub primary_agent: Option<String>,
     pub branch: String,
     pub base_commit: Option<String>,
     pub worktree_path: PathBuf,
@@ -106,6 +157,7 @@ impl ManagedTask {
         Self {
             excluded_paths: meta.hydrated_copies,
             id: meta.id,
+            primary_agent: None,
             agent: meta.agent,
             branch: meta.branch,
             base_commit: meta.base_commit,
@@ -190,6 +242,7 @@ impl TaskManager {
         for snapshot in snapshots {
             let record = &snapshot.record;
             let mut task = ManagedTask::from_metadata(record.task.clone());
+            task.primary_agent = record.primary_agent().map(str::to_owned);
             task.excluded_paths
                 .extend_from_slice(&record.hydrated_symlinks);
             task.worktree_exists = snapshot.worktree_exists;
@@ -222,7 +275,13 @@ impl TaskManager {
     }
 
     pub fn register_existing_worktree(&mut self, meta: WorktreeMetadata) {
-        self.tasks.push(ManagedTask::from_metadata(meta));
+        let mut task = ManagedTask::from_metadata(meta);
+        task.primary_agent = task
+            .agent
+            .as_ref()
+            .filter(|name| *name != "generic")
+            .cloned();
+        self.tasks.push(task);
     }
 
     pub fn tasks(&self) -> &[ManagedTask] {

@@ -147,7 +147,7 @@ fn concurrent_detached_workers_complete_and_stop_independently() -> Result<()> {
         let (program, args) = shell::shell_cmd(unix, windows);
         let output = Command::new(CAGE)
             .current_dir(&repo.0)
-            .args(["run", "--name", id, "--", program])
+            .args(["run", "-c", id, "--", program])
             .args(args)
             .output()?;
         ensure!(output.status.success(), "starting {id}: {output:?}");

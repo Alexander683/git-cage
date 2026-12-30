@@ -102,7 +102,7 @@ pub(super) fn wait_for_tasks(
         stop_if_interrupted(ctx, &ids, shutdown)?;
         let mut active = false;
         for id in &ids {
-            if worktree::is_task_active(ctx, id)? {
+            if worktree::is_task_pending(ctx, id)? {
                 active = true;
                 break;
             }
@@ -151,7 +151,7 @@ fn report_json(ctx: &RepoContext, ids: &[String], require_all: bool) -> Result<(
         let mut record = worktree::load_metadata(ctx, id)?
             .with_context(|| format!("Missing metadata for task '{id}'"))?;
         record.refresh_verification();
-        let active = worktree::is_task_active(ctx, id)?;
+        let active = worktree::is_task_pending(ctx, id)?;
         let changes = worktree_change_count(&record);
         results.push(output::build_task_result(&record, active, changes, now_ms));
     }
@@ -204,7 +204,10 @@ fn report_task_failure(id: &str, record: &WorktreeRecord) -> Result<()> {
             bail!("Verify failed with exit code {exit_code}");
         }
         Some(VerifyOutcome::Stale) => {
-            bail!("Verification is STALE. Check worktree changes and run cage verify {id}")
+            bail!(
+                "Verification is STALE. Check worktree changes and run cage verify {}",
+                worktree::id_arg(id)
+            )
         }
         Some(VerifyOutcome::Running) => bail!("Verification was interrupted"),
         Some(VerifyOutcome::Pending) | None => bail!("Verification did not finish"),
@@ -280,6 +283,7 @@ mod tests {
                 verify_fingerprint: None,
                 last_verify: None,
                 killed: false,
+                primary: Default::default(),
                 has_run: true,
                 verify_cmd: None,
                 verify_timeout_secs: None,

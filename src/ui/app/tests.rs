@@ -237,9 +237,11 @@ fn follow_up_prompt_modal_supports_utf8_editing_paste_and_submit() -> Result<()>
     let mut manager = dashboard_tasks(&repo)?;
     {
         let idle = manager.get_mut("idle").unwrap();
-        idle.agent = Some("local".into());
+        idle.primary_agent = Some("local".into());
+        idle.agent = Some("generic".into());
         let live = manager.get_mut("live").unwrap();
-        live.agent = None;
+        live.primary_agent = None;
+        live.agent = Some("reviewer".into());
         live.status = crate::runner::TaskStatus::Idle;
     }
     let tasks = manager.tasks();
@@ -327,7 +329,7 @@ fn follow_up_rejects_active_task_and_empty_submit() -> Result<()> {
     let mut manager = dashboard_tasks(&repo)?;
     {
         let live = manager.get_mut("live").unwrap();
-        live.agent = Some("local".into());
+        live.primary_agent = Some("local".into());
     }
     let tasks = manager.tasks();
     let mut state = AppState::new(SandboxTier::Disabled);
@@ -431,23 +433,20 @@ fn dormant_actions_and_modals() -> Result<()> {
             state.handle_key(press(KeyCode::Char('m')), tasks),
             UiEffect::None
         );
+        let confirmation = ModalState::ConfirmAccept {
+            task_id: "idle".into(),
+        };
+        assert_eq!(state.modal, confirmation);
         assert_eq!(
-            state.modal,
-            ModalState::ConfirmAccept {
-                task_id: "idle".into(),
-                prune_others: false,
-            }
+            state.handle_key(press(KeyCode::Char('p')), tasks),
+            UiEffect::None
         );
-        let prune_others = key != KeyCode::Char('m');
-        if prune_others {
-            state.handle_key(press(KeyCode::Char('p')), tasks);
-        }
+        assert_eq!(state.modal, confirmation);
         assert_eq!(
             state.handle_key(press(key), tasks),
             squash.map_or(UiEffect::None, |squash| UiEffect::AcceptTask {
                 task_id: "idle".into(),
                 squash,
-                prune_others,
             })
         );
         assert_eq!(state.modal, ModalState::None);

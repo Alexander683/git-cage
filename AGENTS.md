@@ -7,11 +7,11 @@
 - **核心架构：** 纯同步多线程 Rust 单二进制 CLI/TUI，聚焦**非交互流式自动化编排**，零配置复用宿主 Agent CLI，基于原生 `git worktree` + 独立后台 `__worker` 子进程 + OS 级轻量沙箱实现并发隔离。
 - **目录职责（禁止跨层耦合）：**
   - `src/main.rs`：入口，优先分流隐藏子命令 `__sandbox-exec`（Linux Landlock 跳板）与 `__worker`（独立后台任务执行器），再解析正常 CLI。
-  - `src/cli/`：`mod.rs` 负责 `clap` 参数定义与分发；`output.rs` 负责规范化的状态 / `verify` 文本输出、9 态 `evaluate_task_outcome`、`TaskResultJson` / `WaitSummaryJson` 及 `JSON_SCHEMA_VERSION = 1`；`inspect.rs` 负责任务检查与管理（`doctor` 含下一步引导 / `list` 含 `DURATION` 与 `last_error` 及 `--fast` / `diff` 含 `--include-untracked` / `logs` 含 `--plain`/`--raw` / `open` / `accept` / `clean` 含 `--dry-run`）；`show.rs`（`cage show`）、`compare.rs`（`cage compare`）、`wait.rs`（`cage wait`）、`verify.rs`（`cage verify`）为独立子命令；`run/{mod,prepare,dashboard,stop,wait}.rs` 负责统一 `run`（单任务 / 多 Agent / `-r` 续跑 / `--prompt-file` & stdin `-` / `--wait` 与 `--wait --json` / `--require-all` / `--ui` / `--json` / `--plain`/`--raw` / `--unsafe-verify`）、`dispatch` 之前的早期 `SignalShutdown` 处理、`stop` 与工作台启动（含 TUI `V`/`D`/`C` 动作）。由 `src/config.rs` 解析 `.cage.toml`。
-  - `src/git/`：`mod.rs`（失败报错同时综合 `stderr` 与 `stdout`，单次调用主仓库 `discover()`、`--no-optional-locks` 与有界 `map_worktrees`）、`diff.rs`（`DiffOptions`、`task_diff_with_options`、`task_diff_stat`，始终无条件附加 `--no-ext-diff --no-textconv`）与 `compare.rs`（只读两任务对比与流式有界 diff）封装原生 `git` 命令与 `.git/info/exclude` 写入；`worktree/{mod,accept,locks,logs,store,fingerprint}.rs` 负责 worktree 生命周期（`worktree/mod.rs` 含 `preview_clean`）、`cage/<id>/work` 分支（向后兼容旧 `cage/<id>`）、跨进程租约锁（`TaskLease` / `accept.lock` / `.stop` 哨兵 / Windows 瞬时共享冲突重试）、`.cage/tmp/<id>` 私有临时目录与孤儿清扫、任务元数据（`worktree/store.rs` 含 `sandbox_tier: Option<SandboxTier>`，以及 `last_error` / `started_at_ms` / `finished_at_ms`）与高水位 `O(N)` 有界日志存储、合并与回滚，并在 `worktree/accept.rs` 维护扩展的 `sensitive_file` 判定与共享 `is_hydrated_path`、在 `worktree/fingerprint.rs` 提供 `inspect_worktree`。
-  - `src/adapter/`：宿主 CLI 探针、`resolve.rs`（Windows `.cmd`/`.bat` npm shim 直启与 BatBadBut 防御）、内置与自定义非交互适配器、`--` 通用命令透传。
+  - `src/cli/`：`mod.rs` 负责 `clap` 参数定义与分发，`targets.rs` 统一校验 `stop`、`verify`、`wait` 和 `clean` 的显式 ID 列表或 `--all`；`output.rs` 负责规范化的状态 / `verify` 文本输出、9 态 `evaluate_task_outcome`、`TaskResultJson` / `WaitSummaryJson` 及 `JSON_SCHEMA_VERSION = 1`；`inspect.rs` 负责任务检查与管理（`doctor` 含下一步引导 / `list` 含 `DURATION` 与 `last_error` 及 `--fast` / `diff` 含 `--include-untracked` / `logs` 含 `--plain`/`--raw` / `open` / `accept` / `clean` 含 `--dry-run`）；`show.rs`（`cage show`）、`compare.rs`（`cage compare`）、`wait.rs`（`cage wait`）、`verify.rs`（`cage verify`）为独立子命令；`run/{mod,prepare,dashboard,stop,wait}.rs` 负责 `create <id>`（水合后保持 IDLE）和 `run [ID]`（默认使用已有任务 / `-c` 显式创建 / 多 Agent 仅限创建 / `--one-shot` 独立会话 / `--prompt-file` & stdin `-` / `--wait` 与 `--wait --json` / `--require-all` / `--ui` / `--json` / `--plain`/`--raw` / `--unsafe-verify`）、`dispatch` 之前的早期 `SignalShutdown` 处理、`stop` 与工作台启动（含 TUI `V`/`D`/`C` 动作）。由 `src/config.rs` 解析 `.cage.toml`。
+  - `src/git/`：`mod.rs`（失败报错同时综合 `stderr` 与 `stdout`，单次调用主仓库 `discover()`、`--no-optional-locks` 与有界 `map_worktrees`）、`diff.rs`（`DiffOptions`、`task_diff_with_options`、`task_diff_stat`，始终无条件附加 `--no-ext-diff --no-textconv`）与 `compare.rs`（只读两任务对比与流式有界 diff）封装原生 `git` 命令与 `.git/info/exclude` 写入；`worktree/{mod,accept,locks,logs,store,fingerprint}.rs` 负责 worktree 生命周期（`worktree/mod.rs` 含 `clean_selected` 与 `preview_clean_tasks`）、`cage/<id>/work` 分支（向后兼容旧 `cage/<id>`）、跨进程租约锁（`TaskLease` / `accept.lock` / `.stop` 哨兵 / Windows 瞬时共享冲突重试）、`.cage/tmp/<id>` 私有临时目录与孤儿清扫、任务元数据（`worktree/store.rs` 含 `sandbox_tier: Option<SandboxTier>`，以及 `last_error` / `started_at_ms` / `finished_at_ms`）与高水位 `O(N)` 有界日志存储、合并与回滚，并在 `worktree/accept.rs` 维护扩展的 `sensitive_file` 判定与共享 `is_hydrated_path`、在 `worktree/fingerprint.rs` 提供 `inspect_worktree`。
+  - `src/adapter/`：宿主 CLI 探针、`resolve.rs`（Windows `.cmd`/`.bat` npm shim 直启与 BatBadBut 防御）、内置与自定义非交互适配器、`--` 通用命令透传。`session.rs` 将启动、独立执行和恢复策略转换为宿主参数与 `SessionPlan`。
   - `src/sandbox/`：环境水合（`hydrate.rs`）与三端隔离驱动（`linux.rs` / `macos.rs` / `windows.rs`），以及 `default_verify_cache_dirs` 工具链缓存白名单。
-  - `src/runner/`：独立后台 worker（`worker.rs`，含 `catch_unwind` 与 `last_error` 持久化及 `--verify` 沙箱接入）、单向只读输出 PTY（`pty_worker.rs`，保留 Windows ConPTY DSR 应答与退出后 2s 排空超时，无键盘输入转发）、有界日志追踪器（`tailer.rs`）、纯标准库有界增量纯文本过滤器（`plain.rs`，含 `PlainTextFilter`、`strip_plain`、`plain_tail_lines`）、沙箱守卫封装（`guard.rs`）与纯快照任务视图（`TaskManager`）。
+  - `src/runner/`：独立后台 worker（`worker.rs`，含 `catch_unwind` 与 `last_error` 持久化及 `--verify` 沙箱接入）、单向只读输出 PTY（`pty_worker.rs`，保留 Windows ConPTY DSR 应答与退出后 2s 排空超时，无键盘输入转发）、有界启动信息识别（`session.rs`，最多 16 KiB、24 行，保持原始 PTY 字节，关闭日志时仍可识别）、有界日志追踪器（`tailer.rs`）、纯标准库有界增量纯文本过滤器（`plain.rs`，含 `PlainTextFilter`、`strip_plain`、`plain_tail_lines`）、沙箱守卫封装（`guard.rs`）与纯快照任务视图（`TaskManager`）。
   - `src/observer/`：跨 worktree 冲突雷达（`conflict.rs`，支持动态更新目标列表）与 `--verify` 自动验收（`verifier.rs`，默认施加 OS 写围栏，支持 `--unsafe-verify`）。
   - `src/ui/`：`ratatui` + `crossterm` + `tui-term` 统一全仓库实时观察与控制工作台（`mod.rs` / `app.rs` / `layout.rs` / `actions.rs` / `sync.rs` / `tailer.rs`，严禁在 UI 渲染主线程中执行磁盘或 Git 阻塞操作），提供 `V` 脱离终端重新验证、`D` diff + untracked 及 `n`/`N` 跳转、`C` 两任务对比面板，所有异步回复均绑定到对应任务。
 
@@ -29,6 +29,10 @@
   - `CommandSpec { program, args, extra_env, rw_config_dirs }`（支持序列化以传递给 `__worker`）。
   - `trait AgentAdapter: Send + Sync` 提供 `id()`、`binary_name()`、`build_command(prompt, auto_approve, passthrough_args)`、`resume_command(prompt, auto_approve, passthrough_args)`、`config_rw_paths()`。
   - 内置适配器包括 `codex`、`claude`、`aider`、`dsh`、`gemini`、`opencode`，以及自定义适配器均仅支持非交互模式，**必须提供非空 prompt**；必须始终保留 `--` 通用命令透传（`GenericAdapter`，不受 prompt 与自动批准守卫限制）。
+- **任务与会话契约**
+  - `WorktreeMetadata.agent` 表示当前或最近执行者。`WorktreeRecord.primary` 保存唯一主绑定，旧记录缺字段时按 `PrimaryBinding::Legacy` 解读，执行前先固定原绑定。`PrimarySession` 区分尚未建立、宿主管理、已知精确 ID。CLI 与 TUI `r` 共用相同的执行选择和恢复策略。
+  - 未指定 `-a` 且不带 `-p`/`--prompt-file` 时，`--` 后的命令使用 GenericAdapter；提供 `-p`/`--prompt-file` 时默认路由至主 Agent（并将 `--` 后参数透传给宿主 CLI），显式 `-a` 时透传给所选 Agent。普通命令及 `--one-shot` 只更新执行结果，保留主绑定和同一工作树的修改。已有主 Agent 但没有精确 ID 时，拒绝同 Agent 的独立执行。精确恢复失败时不得切换至最近会话。
+  - Codex 校验启动头、工作目录和 UUID，Claude 首次指定 UUID 并在成功退出后确认。用户显式启用宿主事件输出时，可从 Codex、DSH、Gemini 或 OpenCode 的首个事件识别 ID。禁止扫描历史会话文件或数据库。`WorkerJob.session` 传递计划，Worker 在任务租约内持久化绑定。
 - **沙箱抽象（`src/sandbox/mod.rs`）：**
   - `enum SandboxTier { OsFilesystem, ProcessTreeOnly, Disabled }`
   - `trait SandboxGuard: Send` 实现 `terminate(&mut self) -> Result<()>`，且必须在 `Drop` 中幂等触发清场。
@@ -46,10 +50,12 @@
   - **macOS（`macos.rs`）：** 在 `.cage/tmp/` 下生成临时 `.sb` Seatbelt 策略文件（`0600`）并用 `/usr/bin/sandbox-exec` 包装，通过精确路径配对绑定到对应守卫；不再放行 `/private/tmp`，`Drop` 时删除 `.sb` 并终止进程组。
   - **Windows（`windows.rs`）：** 标注 `ProcessTreeOnly`；通过 `windows-sys` 创建匿名 Job Object 并设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`，绑定子进程 PID，`Drop` 时关闭句柄强杀整棵进程树，避免文件锁导致 `git worktree remove` 失败。`adapter/resolve.rs` 优先解包 npm/pnpm/yarn `.cmd` shim 直接启动真实可执行文件，对通用 `.cmd`/`.bat` 严格防御 BatBadBut 注入。
 - **后台 Worker 与并发安全：**
+  - `run -c` 的启动器在整批启动或回滚结束前持有各任务的 `.cage/locks/<id>.launch` 文件锁。Worker 获得任务租约后才移除 job 文件并发出 `LEASED`。等待和展示状态时通过 `is_task_pending` 识别交接窗口，不能仅凭锁文件存在判定任务活动。
   - `__worker` 脱离父终端运行（Unix 独立进程组并屏蔽终端信号、stdio 隔离；Windows `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` 兼容 ConPTY），全程持有 `TaskLease`（`.cage/locks/<id>.lock`）与 `SandboxGuard`，通过跨平台哨兵文件 `.cage/locks/<id>.stop` 响应 `cage stop` / TUI `x` 停止请求。握手后发生的任何错误或 panic（`catch_unwind`）必须原子写入 `WorktreeRecord.last_error`（同时持久化 `started_at_ms` / `finished_at_ms`）；退出时清理 `.cage/tmp/<id>` 并清扫无主孤儿临时文件。
   - `--verify` 在 `verify.sandbox = true`（默认）且宿主处于 `OS Filesystem` 层级时同样施加 OS 写围栏（仅放行 worktree、私有 `.cage/tmp/<id>`、`verify.extra_rw_paths` 与标准工具链缓存目录），可用 `--unsafe-verify` 显式关闭。
   - 新建任务分支为 `cage/<id>/work`，同时向后兼容识别、续跑、合并与清理历史 `cage/<id>` 分支。
-  - `accept_worktree` 全程持有仓库级 `.cage/accept.lock` 与目标任务（及 `--prune-others` 全部任务）的有序 `TaskLease`；`remove_worktree` / `clean_all` 全程持有对应 `TaskLease`，消除 TOCTOU 竞态。
+  - `accept_worktree(ctx, id, squash, keep)` 持有仓库级 `.cage/accept.lock` 与目标任务的 `TaskLease`，只采纳并默认清理目标任务。`clean` 必须显式指定 ID 或 `--all`。批量删除按 ID 排序获取全部目标租约并统一预检，`--force` 不可绕过活动任务保护，`--dry-run` 仅读取并预览。
+  - `stop` 在生命周期锁内向全部目标发布请求，再共用一次有界等待。`verify` 逐任务检查并汇总失败，收到中断后停止后续验收。新建任务 ID 严禁以 `-` 开头（历史 `-` 开头任务保留读取/管理/清理兼容）。
 - **终端安全退出：** 进入 TUI 前必须安装 `std::panic::set_hook` 与 RAII 终端守卫，保证正常退出、`Ctrl+C` 或 Panic 时都会退出 Alternate Screen、恢复 Raw Mode 与光标；退出 `cage ui` 不得终止独立后台运行的 `__worker` 进程。
 
 ## 5. 编码风格
@@ -64,4 +70,4 @@
   2. `cargo clippy --all-targets -- -D warnings`
   3. `cargo clippy --lib --bins -- -D warnings -D clippy::unwrap_used -D clippy::expect_used`
   4. `cargo test`
-- 提交结果时，简明汇报：修改的文件清单、新增/更新的测试、以及上述三条命令的实际输出摘要。
+- 提交结果时，简明汇报：修改的文件清单、新增/更新的测试、以及上述四条命令的实际输出摘要。

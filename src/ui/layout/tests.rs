@@ -57,6 +57,7 @@ fn tailer_renders_saved_ansi_and_verification() -> Result<()> {
             verify_fingerprint: None,
             last_verify: Some(outcome.clone()),
             killed: false,
+            primary: Default::default(),
             has_run: true,
             verify_cmd: Some("check".into()),
             verify_timeout_secs: Some(30),
@@ -194,6 +195,20 @@ fn dashboard_renders_tasks_and_parsed_output() -> Result<()> {
         stale.contains("[STALE]") && stale.contains("cage verify live"),
         "{stale}"
     );
+    manager.get_mut("live").unwrap().id = "--all".into();
+    terminal.draw(|frame| render(frame, &mut state, manager.tasks()))?;
+    let legacy_stale: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(
+        legacy_stale.contains("cage verify -- --all"),
+        "{legacy_stale}"
+    );
+    manager.get_mut("--all").unwrap().id = "live".into();
     state.selected = 1;
     state.modal = ModalState::ConfirmStop {
         task_id: "idle".into(),
@@ -676,29 +691,21 @@ fn confirm_accept_shows_task_and_all_choices() -> Result<()> {
     let manager = dashboard_tasks(&repo)?;
     let mut state = AppState::new(SandboxTier::Disabled);
     let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
-    for (prune_others, label) in [(false, "no"), (true, "yes")] {
-        state.modal = ModalState::ConfirmAccept {
-            task_id: "idle".into(),
-            prune_others,
-        };
-        terminal.draw(|frame| render(frame, &mut state, manager.tasks()))?;
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
-        let scope = if prune_others {
-            "all cage worktrees"
-        } else {
-            "only this worktree"
-        };
-        assert!(screen.contains(&format!("Merges finished task and removes {scope}")));
-        assert!(screen.contains(&format!("[p] Prune other tasks: {label}")));
-        assert!(screen.contains("Accept task idle into current branch?"));
-        assert!(screen.contains("m / Enter  Merge     s  Squash merge     n / Esc  Cancel"));
-    }
+    state.modal = ModalState::ConfirmAccept {
+        task_id: "idle".into(),
+    };
+    terminal.draw(|frame| render(frame, &mut state, manager.tasks()))?;
+    let screen: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(screen.contains("Removes only this task's worktree and branch"));
+    assert!(!screen.contains("[p]"));
+    assert!(screen.contains("Accept task idle into current branch?"));
+    assert!(screen.contains("m / Enter  Merge     s  Squash merge     n / Esc  Cancel"));
     Ok(())
 }
 
@@ -767,7 +774,14 @@ fn verify_modal_shows_failure_and_preserves_selection() -> Result<()> {
 #[test]
 fn follow_up_prompt_and_confirm_stop_modals_render() -> Result<()> {
     let repo = TempRepo::new()?;
-    let manager = dashboard_tasks(&repo)?;
+    let mut manager = dashboard_tasks(&repo)?;
+    let task = manager
+        .tasks_mut()
+        .iter_mut()
+        .find(|t| t.id == "idle")
+        .unwrap();
+    task.agent = Some("claude".into());
+    task.primary_agent = Some("codex".into());
     let mut state = AppState::new(SandboxTier::Disabled);
     state.modal = ModalState::FollowUpPrompt {
         task_id: "idle".into(),
@@ -793,7 +807,7 @@ fn follow_up_prompt_and_confirm_stop_modals_render() -> Result<()> {
     }
     for text in [
         "Follow-up Prompt",
-        "Resume task idle with a follow-up prompt:",
+        "Resume task idle with codex",
         "hello world",
         "Enter submit",
         "Esc cancel",

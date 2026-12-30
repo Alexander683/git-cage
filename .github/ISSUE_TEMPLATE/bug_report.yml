@@ -25,7 +25,7 @@ body:
         Include the commands or keys you used. If possible, try a local command
         after `--` so others can reproduce the problem without an agent.
       placeholder: |
-        1. In a Git repository with a commit, run cage run --wait -- git status --short
+        1. In a Git repository with a commit, run cage run -c --wait -- git status --short
         2. Open cage ui and ...
 
   - type: textarea
@@ -39,7 +39,7 @@ body:
     attributes:
       label: Cage version
       description: Run `cage --version` or give the commit if you built from source.
-      placeholder: cage 0.3.2
+      placeholder: cage 0.4.0
 
   - type: dropdown
     id: os

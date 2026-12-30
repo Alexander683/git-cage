@@ -94,7 +94,7 @@ fn run_wait_json_emits_only_valid_json_on_stdout_without_logs() -> Result<()> {
     };
 
     let output = cage(&repo)
-        .args(["run", "--name", "j1", "--wait", "--json", "--"])
+        .args(["run", "-c", "j1", "--wait", "--json", "--"])
         .arg(program)
         .args(args)
         .output()?;
@@ -121,7 +121,7 @@ fn run_wait_json_failure_still_prints_valid_json_and_exits_nonzero() -> Result<(
     let repo = TempRepo::new()?;
     let (program, args) = shell("exit 7", "exit 7");
     let output = cage(&repo)
-        .args(["run", "--name", "fail7", "--wait", "--json", "--"])
+        .args(["run", "-c", "fail7", "--wait", "--json", "--"])
         .arg(program)
         .args(args)
         .output()?;
@@ -164,6 +164,7 @@ args = ["-c", "exit 2"]
     let default = cage(&repo)
         .args([
             "run",
+            "-c",
             "-a",
             "ok,bad",
             "-p",
@@ -183,6 +184,7 @@ args = ["-c", "exit 2"]
     let strict = cage(&repo)
         .args([
             "run",
+            "-c",
             "-a",
             "ok,bad",
             "-p",
@@ -204,10 +206,10 @@ args = ["-c", "exit 2"]
 fn run_json_flag_conflicts() -> Result<()> {
     let repo = TempRepo::new()?;
     for args in [
-        vec!["run", "--wait", "--json", "--plain"],
-        vec!["run", "--wait", "--json", "--raw"],
-        vec!["run", "--ui", "--json"],
-        vec!["run", "--require-all"],
+        vec!["run", "-c", "--wait", "--json", "--plain"],
+        vec!["run", "-c", "--wait", "--json", "--raw"],
+        vec!["run", "-c", "--ui", "--json"],
+        vec!["run", "-c", "--require-all"],
     ] {
         let output = cage(&repo).args(&args).output()?;
         assert!(!output.status.success(), "{args:?}: {output:?}");
@@ -225,7 +227,7 @@ fn run_detached_json_remains_compatible() -> Result<()> {
     let repo = TempRepo::new()?;
     let (program, args) = shell("exit 0", "exit 0");
     let output = cage(&repo)
-        .args(["run", "--name", "det", "--json", "--"])
+        .args(["run", "-c", "det", "--json", "--"])
         .arg(program)
         .args(args)
         .output()?;

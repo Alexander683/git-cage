@@ -19,7 +19,7 @@ Follow each run, compare patches and merge from one dashboard without managing w
 
 ![Three tasks run the same test suite in cage, followed by a patch comparison and a squash merge](assets/demo.gif)
 
-<sub>Recorded with <code>cage 0.3.2</code> on Linux. The <a href="scripts/demo/README.md">agents are simulated locally</a>. Cage runs the tests and merges the selected patch.</sub>
+<sub>Recorded with <code>cage 0.3.2</code> on Linux. The examples below use the <a href="CHANGELOG.md#breaking-changes-and-migration-from-v03x">0.4.0 syntax</a>. The <a href="scripts/demo/README.md">agents are simulated locally</a>. Cage runs the tests and merges the selected patch.</sub>
 
 </div>
 
@@ -27,15 +27,15 @@ Follow each run, compare patches and merge from one dashboard without managing w
 
 ## Overview
 
-`git-cage` ships as a single multithreaded Rust binary. It manages worktrees with native `git worktree` and starts a background worker for each task. No persistent daemon is required.
+`git-cage` ships as a single multithreaded Rust binary. It manages worktrees with native `git worktree` and starts a background worker for each run. No persistent daemon is required.
 
 - **Local CLIs** — Cage uses existing logins for agents on your `PATH`. Pass any command after `--`. Cage sends no telemetry.
-- **Parallel runs** — Use `-a codex,claude` for two agents or `-a codex,codex` for two instances of the same agent.
-- **Background tasks** — Tasks keep running when you close the dashboard. Use `cage ui` for live logs and `cage run -r <id>` for follow-ups.
+- **Parallel runs** — Use `run -c -a codex,claude` for two agents or `run -c -a codex,codex` for two instances of the same agent.
+- **Background tasks** — Tasks keep running when you close the dashboard. Use `cage ui` for live logs and `cage run <id> -p "..."` for follow-ups.
 - **Review and merge** — Cage flags files changed by multiple tasks. Run checks with `--verify` and compare patches before merging.
 - **Sandboxing** — Linux and macOS can restrict writes with Landlock and Seatbelt. Windows manages the process tree only.
 
-## Screenshots
+## Screenshots (0.3.2)
 
 <p align="center">
   <a href="assets/dashboard.png"><img width="49%" src="assets/dashboard.png" alt="Task dashboard" /></a>
@@ -48,7 +48,7 @@ Follow each run, compare patches and merge from one dashboard without managing w
 
 ### Latest published release
 
-The installers on `main` download the latest [GitHub Release](https://github.com/xiaopaLLL/git-cage/releases/latest) by default. The source version can be newer. Use the development instructions below to get unreleased changes.
+The installers on `main` download the latest [GitHub Release](https://github.com/xiaopaLLL/git-cage/releases/latest) by default. The source version can be newer. To install the code from this checkout, run `cargo install --path . --locked` in the git-cage repository. Check `cage --version` before using the 0.4.0 examples.
 
 **Linux / macOS**
 
@@ -84,38 +84,52 @@ See [Installation](docs/en/installation.md) for version pins, pre-built binaries
 
 ## Quick start
 
-### 1. 30-second local smoke test (no agent account required)
+### 1. Create a task and continue the same session
 
-In a trusted Git repository with at least one commit, try a local command in its own worktree.
-
-```sh
-cage doctor
-cage run --name smoke --wait --plain --verify "git diff --check" -- git status --short --branch
-cage show smoke
-cage logs smoke --plain --tail 10
-```
-
-Look for `## cage/smoke/work` in the output and `PASS` in the `Verify` row. Your original checkout stays on its current branch. Preview the cleanup, then remove the example task.
-
-```sh
-cage clean --id smoke --dry-run
-cage clean --id smoke
-```
-
-> [!TIP]
-> You can run Cage without a configuration file. To customize the repository defaults, use `cage init --write-config` and review the generated [`.cage.toml`](docs/en/configuration.md).
-
-### 2. Run multiple agents in parallel, compare their patches and merge
-
-In the Rust project from the demo, give three agents the same task and test command. Use the comma-separated names of the [agent CLIs](docs/en/adapters.md) you have installed and signed in to. Each instance counts toward your provider’s usage limits.
+Run `cage doctor` in a trusted Git repository with at least one commit. The example uses a signed-in Codex CLI and `cargo test` as the project's check.
 
 > [!IMPORTANT]
-> Agents run non-interactively with automatic approval. Check `cage doctor` first. On Windows and other `Process Tree Only` hosts, or with sandboxing disabled, Cage cannot restrict writes outside the worktree. Only use `--unsafe-auto-approve` if you trust the repository and prompt and accept this risk. [Sandbox details](docs/en/security.md)
+> Agents run non-interactively with automatic approval. On Windows and other `Process Tree Only` hosts, or with sandboxing disabled, Cage cannot restrict writes outside the worktree. Only add `--unsafe-auto-approve` to agent runs if you trust the repository and prompt and accept this risk. [Sandbox details](docs/en/security.md)
+
+```sh
+cage create foo
+cage run foo -a codex -p "Implement the feature" --verify "cargo test" --wait
+cage run foo -p "Add tests" --wait
+cage run foo --one-shot -p "Review the implementation" --wait
+cage diff foo
+cage verify foo
+```
+
+`create` prepares an idle worktree. The first regular agent run binds Codex to `foo`. Each `--wait` lets the current run and its saved check finish before you send the next prompt.
+
+**A one-shot review starts a separate conversation in the same worktree.** Its edits remain. Use `cage run foo -p "Address the review" --wait` to return to the primary session. If Cage cannot safely resume that session, it refuses a same-agent review. You can use another agent with `cage run foo -a claude --one-shot -p "Review the implementation" --wait`. See [adapter support](docs/en/adapters.md).
+
+After reviewing the changes and the check result, merge from a clean checkout of the target branch.
+
+```sh
+cage accept foo
+```
+
+For a new task, combine creation and launch in one command. Omit `--wait` to get your terminal back as soon as the worker starts.
+
+```sh
+cage run -c foo -a codex -p "Implement the feature"
+```
+
+### 2. Run multiple agents in parallel
+
+```sh
+cage run -c parser -a codex,claude -p "Optimize the parser" --ui
+```
+
+Each agent gets an independent task and worktree. With a fresh prefix these are `parser-codex` and `parser-claude`. Each instance counts toward your provider’s usage limits.
+
+To try the workflow from the demo, give three agents the same cache task and test command in a Rust project.
 
 **Linux / macOS with filesystem sandboxing**
 
 ```sh
-cage run -a codex,claude,gemini --name ttl \
+cage run -c ttl -a codex,claude,gemini \
   -p "Expire cached entries after their TTL" \
   --verify "cargo test" \
   --ui
@@ -124,7 +138,7 @@ cage run -a codex,claude,gemini --name ttl \
 **Windows (PowerShell)**
 
 ```powershell
-cage run -a codex,claude,gemini --name ttl -p "Expire cached entries after their TTL" --verify "cargo test" --ui --unsafe-auto-approve
+cage run -c ttl -a codex,claude,gemini -p "Expire cached entries after their TTL" --verify "cargo test" --ui --unsafe-auto-approve
 ```
 
 With a fresh `ttl` prefix, Cage starts `ttl-codex`, `ttl-claude` and `ttl-gemini` from the same commit. In the `cage ui` dashboard, follow the three tasks through review and merge.
@@ -145,7 +159,7 @@ cage logs ttl-gemini --plain --tail 20
 If you need a follow-up, resume the task in its worktree. After a successful exit Cage reruns the saved check.
 
 ```sh
-cage run -r ttl-codex -p "Add a test for a zero TTL" --wait
+cage run ttl-codex -p "Add a test for a zero TTL" --wait
 ```
 
 For manual edits, use `cage verify ttl-codex` to refresh a `STALE` result without invoking the agent. Once you have reviewed the patch and checked the target branch, squash-merge it from a clean checkout.
@@ -154,23 +168,23 @@ For manual edits, use `cage verify ttl-codex` to refresh a `STALE` result withou
 cage accept ttl-codex --squash
 ```
 
-Cage removes the accepted task by default. The other two stay available. Run `cage clean --dry-run` to see what can be removed.
+Cage removes the accepted task by default. The other two stay available. Preview their cleanup with `cage clean ttl-claude ttl-gemini --dry-run`. Use `cage clean --all --dry-run` for a repository-wide preview.
 
 **Run the same agent three times.** Repeat the adapter name in `-a` to start independent instances.
 
 ```sh
-cage run -a codex,codex,codex --name parser -p "Reduce allocations in the parser" --verify "cargo test" --ui
+cage run -c parser -a codex,codex,codex -p "Reduce allocations in the parser" --verify "cargo test" --ui
 ```
 
 Cage numbers the tasks `parser-codex-1`, `parser-codex-2` and `parser-codex-3`. Use `cage list` to check the IDs if you have reused a prefix.
 
-### 3. Run tasks in the background, follow logs, stop or resume with `-r`
+### 3. Follow logs, stop tasks and send follow-ups
 
-For different prompts, run `cage run` once per task. Each command returns as soon as its worker starts. Open `cage ui` to watch both tasks together.
+For different prompts, use `cage run -c` once per task. Each command returns as soon as its worker starts. Open `cage ui` to watch both tasks together.
 
 ```sh
-cage run -a codex --name tests -p "Cover empty inputs in the parser tests"
-cage run -a claude --name docs -p "Document the public parser API"
+cage run -c tests -a codex -p "Cover empty inputs in the parser tests"
+cage run -c docs -a claude -p "Document the public parser API"
 cage ui
 ```
 
@@ -184,12 +198,28 @@ cage logs docs -f
 cage stop docs
 
 # Once idle, continue in the same worktree with the saved verification settings
-cage run -r docs -p "Add an example for each public method"
+cage run docs -p "Add an example for each public method"
 ```
+
+### 4. Try a local command without an agent account
+
+Use `--` without `-a` or a prompt (`-p`/`--prompt-file`) to run a generic command. On an existing task, `cage run foo -- cargo test` leaves the primary agent and session intact; when a prompt is given without `-a` (for example `cage run foo -p "Continue" -- --json`), Cage defaults to the primary agent and forwards arguments after `--` to that host CLI.
+
+```sh
+cage run -c smoke --wait --plain --verify "git diff --check" -- git status --short --branch
+cage show smoke
+cage logs smoke --plain --tail 10
+cage clean smoke --dry-run
+cage clean smoke
+```
+
+Look for `## cage/smoke/work` in the output and `PASS` in the `Verify` row. Your original checkout stays on its current branch.
 
 ---
 
 ## Command reference
+
+`stop`, `verify` and `clean` each take one or more IDs or an explicit `--all`. For example, `cage stop tests docs` only targets those two tasks. See the [v0.3.x migration guide](CHANGELOG.md#breaking-changes-and-migration-from-v03x).
 
 Use `cage --version` (`-V`), `cage help <command>`, or `cage <command> --help` (`-h`).
 
@@ -205,7 +235,7 @@ See the [command reference](docs/en/commands.md) for options, task IDs, verifica
 | `d` / `D` | Inspect a patch / include untracked file previews |
 | `C` | Choose another task to compare |
 | `v` / `V` | View verification output / run the check again |
-| `r` / `x` | Send a follow-up / stop a task |
+| `r` / `x` | Follow up with the primary agent / stop a task |
 | `m` | Open merge options, then `s` to squash |
 
 See [all dashboard shortcuts](docs/en/dashboard.md) for log scrolling, patch navigation and confirmation dialogs.
@@ -217,7 +247,7 @@ See [all dashboard shortcuts](docs/en/dashboard.md) for log scrolling, patch nav
 Use `--wait --json` to capture the final result. By default the command succeeds if at least one task succeeds. Add `--require-all` when every task must pass.
 
 ```sh
-cage run -a codex,claude -p "Fix the parser tests" --verify "cargo test" --wait --require-all --json
+cage run -c -a codex,claude -p "Fix the parser tests" --verify "cargo test" --wait --require-all --json
 ```
 
 See [JSON and CI](docs/en/automation.md) for output formats and exit codes.
@@ -240,7 +270,7 @@ See [Configuration](docs/en/configuration.md) for task environments, log retenti
 
 ## Architecture
 
-Each task has its own `git worktree` and detached `__worker` process. The dashboard reads task metadata and logs from `.cage/`. See [Architecture](docs/en/architecture.md) for the process diagram and [Sandbox and limitations](docs/en/security.md) for platform-specific write permissions and process cleanup.
+Each task keeps its own `git worktree`. Each run starts a detached `__worker` process. The dashboard reads task metadata and logs from `.cage/`. See [Architecture](docs/en/architecture.md) for the process diagram and [Sandbox and limitations](docs/en/security.md) for platform-specific write permissions and process cleanup.
 
 ---
 
